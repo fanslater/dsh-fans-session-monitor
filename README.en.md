@@ -4,7 +4,7 @@
 
 Merges the previous two fans plugins into one:
 
-- **fans Workspace Session Order & Highlight** — sidebar ordering, six-state highlighting, selection frame;
+- **fans Workspace Session Order & Highlight** — sidebar ordering, seven-state highlighting, selection frame;
 - **fans Session Overview** — cross-workspace buckets, counts, filters, click-to-open, shutdown scene.
 
 The sidebar and overview share one status resolver, final-state cache (sticky), manual-correction store (override), configuration page, and scene policy, so the same Session cannot show two different states in the two views.
@@ -22,13 +22,14 @@ The sidebar and overview share one status resolver, final-state cache (sticky), 
 
 ### Overview
 
-- six buckets with counts and filters;
+- seven buckets with counts and filters;
 - click a Session to open it;
 - shutdown scene for previous review/waiting/running/unread states;
 - configurable scene lifetime;
-- Sessions older than `stickyHours` are excluded from the six-state buckets.
+- Sessions are never dropped from the buckets by elapsed time; leaving the
+  highlight system goes through the archived funnel (see Expiry).
 
-## Six states
+## Seven states
 
 | State | Colour | Trigger |
 |---|---|---|
@@ -37,8 +38,8 @@ The sidebar and overview share one status resolver, final-state cache (sticky), 
 | **Running** | `#3b82f6` | Host Agent is running; or `sessionStatus.running=true` with a live Agent; or the selected row's DOM `data-state="ongoing"` |
 | **Interrupted** | `#ef4444` | Host `turn/end` is `interrupted`, `aborted` (including a user stop), `blocked`, `error`, or `max-tokens`; an open turn across a Host restart; a non-selected scene `running` without Host completed evidence; or a manual mark |
 | **Completed · unread** | `#22c55e` | DSH `completionUnread`; Host `completed / forked` without seen evidence; scene unread; sticky unread persists until selected/read |
-| **Completed · seen** | `#00c8c8` | the Session was selected (or scene/sticky `seenAt` evidence); within `stickyHours` |
-| **Archived (concluded)** | `#94a3b8` | **manual only**: right-click → 「标记会话为已完结」; new activity, running, pending, or unread auto-clears it |
+| **Completed · seen** | `#00c8c8` | the Session was selected, or a scene/sticky `seenAt` record exists |
+| **Archived (concluded)** | `#94a3b8` | **manual only**: right-click → 「标记状态为 → 已完结」; expires `stickyHours` after the MARK moment, or via 「清除状态标记」; new activity, running, pending, or unread also clears it |
 
 Elapsed time is never used to infer interruption. Long-running work only adds `running · N minutes without output`.
 
@@ -48,12 +49,16 @@ Elapsed time is never used to infer interruption. Long-running work only adds `r
 review > waiting > running > interrupted > unread > seen > archived
 ```
 
-### Expiry
+### Leaving the highlight system
 
-- final states (interrupted/unread/seen) lose highlighting after `stickyHours`;
-- the sidebar keeps a plain Session row without a state bar/background/state word;
-- the overview skips these `bucket = null` Sessions;
-- turning off `stickyColors` hides final colours and keeps only live states.
+- no state expires by elapsed time on its own;
+- the only exit is the archived funnel: right-click → 「标记状态为 → 已完结」, then either
+  let it expire `stickyHours` after the MARK moment, or press 「清除状态标记」 at once;
+- after leaving, the row falls back to the plain style and STAYS plain (a `settled`
+  record) until the Session produces a new real event (a new completed or interrupted
+  turn, or new activity);
+- automatic states still yield to contradictions: new activity, running, pending, unread;
+- turning off `stickyColors` shows live states only.
 
 ## Configuration
 
@@ -73,18 +78,19 @@ Registered only at `plugins.bundle.config`, never in DSH Settings. The only acti
 | Show workspace name | on | second line includes workspace name |
 | Compact mode | off | lower row height and hide second line |
 | Keep final state colours | on | interrupted/unread/seen survive refresh |
-| Final colour retention | `24` h | `1–720`, measured from last activity |
+| Archived retention | `24` h | `1–720`, measured from the moment 「已完结」 was marked |
 | Quiet-run hint | `30` min | `0–1440`; hint only, never changes running, 0 disables |
 | Settle pulse | on | one green pulse on running → non-running |
 | Restore shutdown scene | on | restores review/waiting/running/unread |
 | Scene lifetime | `72` h | `1–720` |
+| State colours | seven defaults | picker / HEX / decimal RGB; 「还原默认配色」 resets colours only |
 
 ## Shared consistency
 
 - both views call the same `resolveStatus()`;
 - both use the same sticky, override, scene, and Host runtime;
 - the selected row's DOM `data-state` is the direct renderer fact for the current Session;
-- the sidebar shows all Session rows; the overview only shows six-state Sessions and skips `bucket = null`;
+- the sidebar shows all Session rows; the overview only shows seven-state Sessions and skips `bucket = null`;
 - that is a display-set difference, not two states for one Session.
 
 ## Data migration
@@ -118,14 +124,13 @@ plugin:
 
 | Menu item | Shown when | Effect |
 |---|---|---|
-| Clear status correction | the Session has a correction record | removes the manual mark, back to automatic resolution |
-| Mark as interrupted | current state is not interrupted and the resolution is not authoritative live | moves a stuck Session into interrupted |
-| Restore to running | current state is not running | fixes a wrong mark, back to the running bucket |
+| 「标记状态为」 submenu | any visible Session | covers all seven states; choosing one writes that correction |
+| Clear status correction | the Session has a correction (greyed otherwise) | removes the manual mark, back to automatic resolution |
+| Clear status mark | the Session is marked 「已完结」 (greyed otherwise) | the early-timeout backdoor: drops the grey box and falls back to the plain style |
 
 Corrections are stored in the shared override store
 (`dsh-plugin-session-monitor:overrides:v1`) and apply to both the sidebar and the
-overview; the corrected row reads `manually marked interrupted` or `manually restored to
-running`.
+overview; a corrected row reads `手动标记为…`.
 
 A correction **expires automatically** (no manual clear needed) as soon as any of these
 holds — the Session has clearly moved on:
@@ -134,7 +139,9 @@ holds — the Session has clearly moved on:
   time);
 - it entered a live running state;
 - a pending approval / question interaction appeared;
-- a completion-unread mark appeared.
+- a completion-unread mark appeared;
+- a correction of 「已完成 · 未查看」 is cleared by opening that Session (viewing it);
+- a correction of 「已完结」 reaches `stickyHours` counted from the mark moment.
 
 ## Known limits
 
@@ -142,11 +149,11 @@ holds — the Session has clearly moved on:
   the scene `running` fallback;
 - a Host `completed` Session without `seenAt` evidence is shown as unread to avoid
   calling a just-finished Session seen; an older already-read Session could turn green
-  again inside the retention window;
+  again after a new completion is judged unread;
 - review/waiting distinction depends on `pendingInteraction.kind`; a selected warning row
   without a kind falls back to review;
-- manual correction lives in the sidebar row context menu and supports only
-  `mark as interrupted` / `restore to running` / `clear status correction`.
+- manual correction covers all seven states from the sidebar row context menu, plus
+  「清除状态修正」 and the 「清除状态标记」 backdoor.
 
 ## Verification
 

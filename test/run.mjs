@@ -589,4 +589,20 @@ for (const [localePath, expectEnglish] of [["locale/zh.json", false], ["locale/e
   assert.equal(meta.detail.includes(".en."), expectEnglish, `${localePath} points at the wrong language document: ${meta.detail}`);
 }
 
+// 文档不得再承诺已废弃的“最终态按活动时间过期”，也不得残留六态/旧配置名。
+for (const docFile of ["README.md", "README.en.md", "docs/state-guide/README.zh.md"]) {
+  const text = readFileSync(`${pkgDir}/${docFile}`, "utf8");
+  for (const bad of [
+    "超过 `stickyHours` 或归档后清除",
+    "final states (interrupted/unread/seen) lose highlighting",
+    "six buckets",
+    "## Six states",
+    "六桶",
+    "最终颜色保留时长",
+    "Final colour retention",
+  ]) {
+    assert.ok(!text.includes(bad), `${docFile} still claims the removed behaviour: ${bad}`);
+  }
+}
+
 console.log("session monitor checks passed");

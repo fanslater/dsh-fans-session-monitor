@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.3.4] — 2026-11-23
+
+- Documentation audit, no behaviour change: the English README and the state
+  guide still described the removed activity-based expiry (final states losing
+  highlighting after `stickyHours`, sessions excluded from the buckets by age),
+  the six-state wording, and the old menu items. They now document the
+  seven-state model, the archived funnel, the settled plain style, the current
+  menu (mark/clear correction/clear mark), the renamed 「已完结保留时长」 and the
+  colour settings. The state guide's version pointer was three releases behind.
+- Added a docs guard test: the three shipped documents must not reintroduce the
+  removed expiry wording, six-state wording, or the old option name.
+
 ## [1.3.3] — 2026-11-23
 
 - Fixed the plugin detail page error “插件声明的详细介绍文件无效”: `locale/zh.json`
