@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.3.21] — 2026-11-23
+
+- Fixed the badge undercounting sessions that share the winning state: six
+  sessions all marked 「已完结」 could read `已完结 ×5`. The tie-break
+  `rank === best.rank && at > best.at` reset `count` to 1 whenever a later
+  session had newer activity, so already-counted sessions were dropped and the
+  result depended on the `sessions.byId` iteration order. Reproduced with the
+  real function: the same six sessions gave 6, 5, or 1 depending on order.
+- Same state now always increments the count and only refreshes the remembered
+  newest activity time; a strictly stronger state still wins with its own count.
+  Applied to both the model aggregation and the DOM fallback loop.
+- Added a regression test asserting the all-archived count is 6 for four
+  different iteration orders, plus that a stronger state wins with its own count
+  while `total` keeps the full session count.
+- Removed the temporary aggregation diagnostic used to trace this.
+
 ## [1.3.19] — 2026-11-23
 
 > 1.3.15–1.3.18 仅为就地排障的诊断构建，未提交、不单独记录。

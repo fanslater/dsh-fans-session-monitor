@@ -196,6 +196,37 @@ assert.deepEqual(
   [...agg.entries()].map(([k, v]) => [k, v.at, v.best?.phase ?? null]),
 );
 
+// The count must be order-independent: when every session shares the winning
+// state, all of them must be counted. The old tie-break reset the count to 1
+// whenever a later session had a newer activity time, so N sessions could read
+// as few as 1 depending on the sessions.byId iteration order.
+{
+  const times = [8, 21, 240, 240, 240, 540].map((m) => m * 60000);
+  const orders = [
+    [0, 1, 2, 3, 4, 5],
+    [5, 0, 1, 2, 3, 4],
+    [0, 5, 1, 2, 3, 4],
+    [5, 4, 3, 2, 1, 0],
+  ];
+  for (const order of orders) {
+    const items = order.map((i) => ({ id: `c${i}`, workspaceId: "ws-arch", updatedAt: aggNow - times[i] }));
+    const phases = new Map(order.map((i) => [`c${i}`, { bucket: "archived" }]));
+    const counted = aggregateWorkspaces(items, phases, settings).get("ws-arch");
+    assert.equal(counted.best.phase, "archived");
+    assert.equal(counted.count, 6, `all-archived count must be 6 regardless of order ${order.join(",")}`);
+    assert.equal(counted.total, 6);
+  }
+  // A stronger state still wins and carries only its own count.
+  const mixedItems = times.map((t, i) => ({ id: `m${i}`, workspaceId: "ws-mix", updatedAt: aggNow - t }));
+  mixedItems.push({ id: "m-extra", workspaceId: "ws-mix", updatedAt: aggNow });
+  const mixedPhases = new Map(times.map((_, i) => [`m${i}`, { bucket: "archived" }]));
+  mixedPhases.set("m-extra", { bucket: "waiting" });
+  const mixedAgg = aggregateWorkspaces(mixedItems, mixedPhases, settings).get("ws-mix");
+  assert.equal(mixedAgg.best.phase, "waiting");
+  assert.equal(mixedAgg.count, 1, "the count belongs to the winning state only");
+  assert.equal(mixedAgg.total, 7);
+}
+
 // The header badge is a COUNT of sessions, not a state of the workspace itself:
 // even a single session must read 「1 个 <状态>」. The count always covers only
 // the winning (strongest) state, so it is never 0 when a best state exists.
