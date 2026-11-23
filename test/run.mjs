@@ -62,7 +62,7 @@ vm.createContext(sandbox);
 sandbox.localStorage = sandbox.window.localStorage;
 vm.runInContext(readFileSync(file, "utf8"), sandbox, { filename: file });
 
-const { resolveStatus, normalizeSettings, readSettings, setOverride, clearOverride, SettingsPage, updateSettings, collectLive, rememberSticky, forgetSticky, injectRuntime, clearRuntime, BUCKETS, PHASE_LABELS, MENU_ICONS, normalizeOverrides, aggregateWorkspaces, isUngroupedHeaderKey, clearCorrection, clearStateMark, loadBootScene, sceneSnapshot } = captured.__test;
+const { resolveStatus, normalizeSettings, readSettings, setOverride, clearOverride, SettingsPage, updateSettings, collectLive, rememberSticky, forgetSticky, injectRuntime, clearRuntime, BUCKETS, PHASE_LABELS, MENU_ICONS, normalizeOverrides, aggregateWorkspaces, isUngroupedHeaderKey, isWorkspaceCollapsed, clearCorrection, clearStateMark, loadBootScene, sceneSnapshot } = captured.__test;
 
 // "保存配置后必须立即生效"：解析器每次都读取当前 settings，下面逐项验证
 // 同一份会话数据在不同设置下得到不同结果（而不是要重启才变）。
@@ -145,6 +145,16 @@ for (const phase of ["archived", "review", "waiting", "running", "interrupted", 
   );
 }
 
+// 折叠判定：aria-expanded 是 DSH 的真·折叠布尔，为 "true" 必须否决；
+// 只看“行数 0”会把「会话全被归档且隐藏归档」误判成折叠。
+assert.equal(isWorkspaceCollapsed("false", 0, 5), true, "aria-expanded=false + sessions = collapsed");
+assert.equal(isWorkspaceCollapsed("false", 0, 0), false, "no sessions at all is not collapsed");
+assert.equal(isWorkspaceCollapsed("true", 0, 5), false, "aria-expanded=true overrides the row count (all sessions archived+hidden)");
+assert.equal(isWorkspaceCollapsed("true", 3, 5), false);
+assert.equal(isWorkspaceCollapsed(null, 0, 5), true, "missing aria-expanded falls back to row count");
+assert.equal(isWorkspaceCollapsed(null, 2, 5), false, "partially expanded still renders rows");
+assert.equal(isWorkspaceCollapsed(null, 0, 0), false);
+
 // The 「未分组」 header row-key is "workspace:" with an empty id (measured in the
 // live DOM). Misreading it as a workspace made the group fall back to rows and
 // reorder on collapse.
@@ -186,7 +196,76 @@ assert.deepEqual(
   [...agg.entries()].map(([k, v]) => [k, v.at, v.best?.phase ?? null]),
 );
 
-// State colours: invalid values fall back per-key; valid values normalise.
+// The header badge is a COUNT of sessions, not a state of the workspace itself:
+// even a single session must read 「1 个 <状态>」. The count always covers only
+// the winning (strongest) state, so it is never 0 when a best state exists.
+for (const [, value] of agg) {
+  if (value.best === null) {
+    assert.equal(value.count, 0, "no best state means no badge count");
+  } else {
+    assert.ok(value.count >= 1, `best state must come with a nonzero count: ${value.best.phase}`);
+  }
+}
+const badgeCase = aggregateWorkspaces(
+  [
+    { id: "b1", workspaceId: "ws", updatedAt: aggNow },
+    { id: "b2", workspaceId: "ws", updatedAt: aggNow - 1 },
+    { id: "b3", workspaceId: "ws", updatedAt: aggNow - 2 },
+  ],
+  new Map([
+    ["b1", { bucket: "waiting" }],
+    ["b2", { bucket: "waiting" }],
+    ["b3", { bucket: "running" }],
+  ]),
+  settings,
+).get("ws");
+assert.equal(badgeCase.best.phase, "waiting", "strongest state wins regardless of order");
+assert.equal(badgeCase.count, 2, "count covers only the winning state, not every highlighted session");
+
+// The badge must always render「<状态> ×N」 (option C), so a lone session is still
+// a statistic and cannot be read as the workspace's own state.
+const clientSource = readFileSync(file, "utf8");
+assert.ok(
+  clientSource.includes('content: attr(data-busy-label) " ×" attr(data-busy-count)'),
+  "header badge must render「<状态> ×N」 so it cannot be read as the workspace's own state",
+);
+assert.ok(!clientSource.includes("data-busy-multi"), "the count must not be conditional on count > 1");
+
+// The badge must always carry the count, and the count must come AFTER the state
+// name so a lone session still reads as a statistic (「待审核 ×1」).
+assert.ok(
+  clientSource.indexOf('attr(data-busy-label)') <
+    clientSource.indexOf('attr(data-busy-count)', clientSource.indexOf("data-busy-header=\"true\"]::after")),
+  "the badge must put the state name before the count",
+);
+
+
+// The badge text must sit on ONE baseline: laying 「状态名 / × / 数字」 out with
+// inline-flex turns them into separate anonymous flex items centred per line box,
+// and line-height:1 clips CJK glyphs — together they visibly offset the glyphs.
+const badgeStart = clientSource.indexOf('[class*="_projectRow"][data-busy-header="true"]::after');
+assert.ok(badgeStart >= 0, "badge rule must exist");
+const badgeBody = clientSource
+  .slice(badgeStart, clientSource.indexOf("}", badgeStart))
+  .replace(/\/\*[\s\S]*?\*\//g, "");
+assert.ok(!badgeBody.includes("inline-flex"), "badge text must not be laid out as flex items");
+assert.ok(!/line-height:\s*1\s*;/.test(badgeBody), "badge line-height:1 clips CJK glyphs");
+assert.ok(/line-height:\s*17px/.test(badgeBody), "badge line-height must equal its height");
+
+// The collapse badge is driven by aria-expanded, so the observer must watch it:
+// a workspace whose rows are all hidden by the archive filter changes ONLY that
+// attribute when toggled, and without it the badge waits for the 30s timer.
+const filterStart = clientSource.indexOf("attributeFilter:");
+assert.ok(filterStart > 0, "the sidebar observer must declare an attributeFilter");
+const filterBody = clientSource.slice(filterStart, clientSource.indexOf("]", filterStart));
+assert.ok(filterBody.includes('"aria-expanded"'), "attributeFilter must include aria-expanded");
+
+// Our own attributes must stay out of the filter, otherwise each paint retriggers.
+for (const own of ["data-busy-header", "data-busy-session", "data-busy-label", "data-busy-count"]) {
+  assert.ok(!filterBody.includes(`"${own}"`), `${own} must not be watched (self-trigger loop)`);
+}
+
+
 const colored = normalizeSettings({
   stateColors: { review: "not-a-color", seen: "#0A91B2", waiting: "eab308", running: "#48f" },
 });

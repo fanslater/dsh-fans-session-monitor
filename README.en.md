@@ -16,7 +16,7 @@ The sidebar and overview share one status resolver, final-state cache (sticky), 
 - order workspaces by their newest Session activity;
 - seven states: review, waiting, running, interrupted, completed unread, completed seen, archived (concluded);
 - 3px state bar, tinted background, inset ring, title mix, trailing state word;
-- workspace header uses the strongest state and shows `N × state`;
+- while a workspace is collapsed and still holds an active-state session, its header shows a tint, bar and a counting badge `<state> × N` (for example `completed unread × 2`; a lone session still reads `review × 1`, so it cannot be mistaken for the workspace's own state); expanding restores the original look;
 - current selection: 2px violet edge border with 12% violet fill, state colours preserved;
 - green settle pulse when a run stops.
 
@@ -73,7 +73,7 @@ Registered only at `plugins.bundle.config`, never in DSH Settings. The only acti
 | Enable sidebar state highlighting | on | off stops ordering, tinting and state words in the sidebar; the overview is unaffected |
 | Order workspaces by last activity | on | off keeps the official order |
 | Highlight Session rows | on | bar, tint, ring, title colour, trailing state word |
-| Highlight workspace headers | on | header tint, bar, badge |
+| Highlight workspace headers | on | applies tint, bar and badge to the header ONLY while the workspace is collapsed; expanded headers stay as DSH renders them |
 | Intensity | `0.6` | `0–1`, controls tint/ring strength |
 | Show “completed · seen” | on | hides seen rows in both views when off |
 | Show workspace name | on | second line includes workspace name |

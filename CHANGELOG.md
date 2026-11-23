@@ -1,5 +1,119 @@
 # Changelog
 
+## [1.3.19] — 2026-11-23
+
+> 1.3.15–1.3.18 仅为就地排障的诊断构建，未提交、不单独记录。
+
+- Removed the temporary diagnostics added while tracking the “展开其余 N 个会话 /
+  收起 button with no visible sessions” report. Verified by diff: 108 deletions,
+  0 insertions vs the diagnostic build, so no behaviour drift.
+- Diagnosis result (documented here for the record, not a defect of this plugin):
+  on an all-archived workspace the sidebar rows are mounted but hidden by
+  `[class*="_sessionRow"][data-session-recycle="true"] { display: none !important }`
+  from the recycle-bin plugin's `dsh-session-recycle-style` sheet, while DSH's
+  watermark math still counts those rows — so DSH renders a “show N more” button
+  over zero visible rows. This plugin never sets `display` on sidebar rows.
+
+## [1.3.14] — 2026-11-23
+
+- Fixed a narrow repaint gap: the sidebar `MutationObserver` did not watch
+  `aria-expanded`, which is now the collapse signal. For a workspace whose
+  sessions are all hidden by the archive filter, toggling collapse changes ONLY
+  that attribute (no child nodes), so the badge could lag up to 30s. Added it to
+  the filter; our own `data-busy-*` attributes stay out of the filter so a paint
+  cannot retrigger itself. Both facts are covered by tests.
+- Removed the dead `SIDEBAR_SELECTOR.time` and `.overflow` entries (the collapse
+  test no longer probes the watermark button) and marked `data-busy-intensity` as
+  a DOM-inspection marker, since `--bw-intensity` is what actually applies.
+
+## [1.3.13] — 2026-11-23
+
+- Changed the collapsed-workspace badge format from 「N 个 状态」 to 「状态 ×N」
+  (`待处理 ×2`, `待审核 ×1`), picked by the user: the state now leads and the
+  count trails, which reads as a statistic at a glance and keeps the state name
+  in the position the eye scans first.
+- Both READMEs, the state guide and the option description follow the new format;
+  tests assert the state name comes before the count in the badge rule.
+
+## [1.3.12] — 2026-11-23
+
+- Fixed the 「个」 in the header badge sitting off the baseline of the state name.
+  The badge used `display: inline-flex` + `line-height: 1`, which turns the
+  count / unit / label into separate anonymous flex items, each centred by its own
+  line box; with `line-height: 1` the CJK and digit glyphs overflow that box by
+  different amounts, so they landed at different visual heights.
+- The badge is now a single line box (`inline-block`, `line-height` equal to its
+  height, `text-align: center`), so every glyph shares one baseline.
+- Added a guard test: the badge rule must not use `inline-flex`, must not use
+  `line-height: 1`, and its `line-height` must equal its height.
+
+## [1.3.11] — 2026-11-23
+
+- The collapsed-workspace badge always renders the session count `N 个 <状态>`,
+  including the single-session case (`1 个 待审核`). A bare state name on a
+  workspace row read as if the workspace itself had that state; the count makes
+  it unambiguous that this is a statistic about the sessions inside.
+- Removed the now-dead `data-busy-multi` attribute and its conditional rule; the
+  count is inline in the badge content.
+- Documented the counting semantics: `N` covers only the winning (strongest)
+  state, so a higher-priority session hides lower-priority ones from the badge.
+- Kept the existing priority order (review > waiting > running > interrupted >
+  unread > seen > archived) after review; only the badge wording changed.
+
+## [1.3.10] — 2026-11-23
+
+- Corrected a stale code comment in `resolveStatus`: it still claimed automatic
+  final states expire by activity time, which no longer exists. `stickyHours` is
+  read in exactly one place — the 「已完结」 mark expiry — so the highlight system
+  really is single-exit. No behaviour change.
+- Confirmed the all-seven-states rule (option A) as intended: 「已完结」 counts as
+  active because it only exists within `stickyHours` of being marked.
+
+## [1.3.9] — 2026-11-23
+
+- Fixed a false positive in the collapsed-header test: a workspace whose sessions
+  are all archived and currently hidden by the archive filter renders zero rows
+  without being collapsed, and was painted as folded. The test now consults the
+  header's `aria-expanded` (DSH renders `aria-expanded={row.expanded}`, a real
+  collapse boolean) and only falls back to "no rendered rows + model sessions"
+  when the attribute is absent.
+- Fixed a latent crash: the dispose path still dropped the removed
+  `data-busy-held` attribute, so disabling or unloading the plugin threw a
+  `ReferenceError` mid-cleanup. The cleanup now also drops the header attributes
+  it added.
+- Removed `data-busy-workspace` and `data-busy-held`; the header styling moved to
+  `data-busy-header` in 1.3.7, so both were no longer read by any rule.
+
+## [1.3.8] — 2026-11-23
+
+- Fixed the header highlight appearing on EXPANDED workspaces too. The collapse
+  test had accepted the 「展开其余 N 个会话」 watermark button's
+  `aria-expanded="false"`, which means "sessions truncated", not "workspace
+  collapsed" — so partially expanded groups were painted as folded.
+- Collapse is now decided by one unambiguous fact: this group renders no Session
+  row of its own while the model still lists sessions for it. Nested child
+  groups' rows are excluded from that count. Regression test covers
+  collapsed / partially expanded / fully expanded / empty workspace.
+
+## [1.3.7] — 2026-11-23
+
+- Restored the workspace header highlight and made it mean what it is for. A live
+  DOM dump showed two root causes: the header rules used
+  `_groupSection > _projectRow` while the host now nests the row deeper
+  (`direct: false` for every workspace), so background, bar and badge silently
+  never applied; and the highlight was gated on “has any active session”, which
+  most workspaces no longer satisfy once their sessions settle.
+- The rules now live on the header row itself (`[data-busy-header]`, set only
+  while that workspace is collapsed), so host nesting cannot break them.
+- Behaviour change requested by the user: the header is highlighted ONLY while
+  the workspace is collapsed and still contains an active-state session, as a
+  “there is something waiting inside” marker; expanding it returns the header to
+  DSH's original look.
+- Collapse is detected from the header's `aria-expanded="false"` or the
+  “show more sessions” toggle in the collapsed state.
+- The option's description now states that rule; the temporary diagnostic build
+  was removed.
+
 ## [1.3.5] — 2026-11-23
 
 - Exposed the previously hidden sidebar master switch as 「启用侧栏状态高亮」 on the
