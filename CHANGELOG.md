@@ -1,5 +1,38 @@
 # Changelog
 
+## [1.3.0] — 2026-11-23
+
+- Fixed the 「未分组」 section still reordering on collapse/expand. A live DOM
+  dump showed its header carries `data-row-key="workspace:"` (an EMPTY id), so
+  the “has a workspace header” test passed while the id parse failed and the
+  group fell back to counting rendered rows — `at` dropped to 0 when collapsed.
+  Ungrouped headers (`workspace:`, `workspace:null`, missing) are now detected
+  by `isUngroupedHeaderKey` and use the `null` aggregation.
+- Added a last-known-activity memo per group: when a repaint cannot compute the
+  key (collapsed rows, filtered model, model not ready) the previous value is
+  reused instead of 0, so a workspace can never sink/jump on its own.
+- Removed the temporary `debug:v1` diagnostic build.
+
+## [1.2.8] — 2026-11-23
+
+- Fixed the same collapse/expand reorder for the 「未分组」 section: it has no
+  `workspace:` header, so its id was null and the aggregation lookup missed,
+  falling back to the rendered rows again. Ungrouped Sessions now aggregate
+  under a `null` key, and a layout that reports an id outside the workspace
+  list is treated as ungrouped too.
+
+## [1.2.7] — 2026-11-23
+
+- Fixed workspace ordering flipping on collapse/expand: the per-workspace
+  activity sort key, strongest state, and count were derived from the rendered
+  Session rows, which unmount when a workspace is collapsed — the key fell to 0
+  and the sidebar reordered (and the header badge disappeared). They are now
+  aggregated from the model (`aggregateWorkspaces`) and never touch the DOM, so
+  toggling a workspace only folds its rows. A DOM fallback remains for layouts
+  whose workspace id cannot be read.
+- Added an aggregation regression test (newest activity wins, strongest phase
+  wins, unassigned Sessions excluded, same input → same order).
+
 ## [1.2.6] — 2026-11-14
 
 - Fixed the two clear actions being conflated: clearing 「已完结」 via

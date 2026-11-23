@@ -62,7 +62,7 @@ vm.createContext(sandbox);
 sandbox.localStorage = sandbox.window.localStorage;
 vm.runInContext(readFileSync(file, "utf8"), sandbox, { filename: file });
 
-const { resolveStatus, normalizeSettings, readSettings, setOverride, clearOverride, SettingsPage, updateSettings, collectLive, rememberSticky, forgetSticky, injectRuntime, clearRuntime, BUCKETS, PHASE_LABELS, MENU_ICONS, normalizeOverrides, clearCorrection, clearStateMark } = captured.__test;
+const { resolveStatus, normalizeSettings, readSettings, setOverride, clearOverride, SettingsPage, updateSettings, collectLive, rememberSticky, forgetSticky, injectRuntime, clearRuntime, BUCKETS, PHASE_LABELS, MENU_ICONS, normalizeOverrides, aggregateWorkspaces, isUngroupedHeaderKey, clearCorrection, clearStateMark } = captured.__test;
 
 // Every bucket must have a trailing state word; a missing entry renders the
 // literal "undefined" on the row (regression: archived had no label).
@@ -94,6 +94,47 @@ for (const phase of ["archived", "review", "waiting", "running", "interrupted", 
     `override phase ${phase} was dropped on load`,
   );
 }
+
+// The 「未分组」 header row-key is "workspace:" with an empty id (measured in the
+// live DOM). Misreading it as a workspace made the group fall back to rows and
+// reorder on collapse.
+assert.equal(isUngroupedHeaderKey("workspace:"), true);
+assert.equal(isUngroupedHeaderKey("workspace:null"), true);
+assert.equal(isUngroupedHeaderKey("workspace: undefined"), true);
+assert.equal(isUngroupedHeaderKey(null), true);
+assert.equal(isUngroupedHeaderKey("workspace:8a941d12-ed0b-44e3-957b-6b8ca073aa37"), false);
+assert.equal(isUngroupedHeaderKey("overflow:3"), false);
+
+// Workspace aggregation must come from the model, so collapsing a workspace
+// (which unmounts its rows) cannot change its sort key or header badge.
+const aggNow = Date.now();
+const aggItems = [
+  { id: "s-a1", workspaceId: "ws-a", updatedAt: aggNow - 1000 },
+  { id: "s-a2", workspaceId: "ws-a", updatedAt: aggNow },
+  { id: "s-b1", workspaceId: "ws-b", updatedAt: aggNow - 5000 },
+  { id: "s-c1", workspaceId: null, updatedAt: aggNow },
+];
+const aggPhases = new Map([
+  ["s-a1", { bucket: "interrupted" }],
+  ["s-a2", { bucket: "running" }],
+  ["s-b1", { bucket: "seen" }],
+  ["s-c1", { bucket: "running" }],
+]);
+const agg = aggregateWorkspaces(aggItems, aggPhases, settings);
+assert.equal(agg.get("ws-a").at, aggNow, "workspace activity is the newest model session");
+assert.equal(agg.get("ws-a").best.phase, "running", "strongest phase wins the header badge");
+assert.equal(agg.get("ws-a").count, 1);
+assert.equal(agg.get("ws-b").best.phase, "seen");
+// Ungrouped sessions aggregate under the null key so the 「未分组」 section keeps
+// its sort position and badge while collapsed.
+assert.equal(agg.get(null).at, aggNow, "ungrouped activity is aggregated under null");
+assert.equal(agg.get(null).best.phase, "running");
+// Same input, same result: no DOM involvement, so toggling cannot reorder.
+const aggAgain = aggregateWorkspaces(aggItems, aggPhases, settings);
+assert.deepEqual(
+  [...aggAgain.entries()].map(([k, v]) => [k, v.at, v.best?.phase ?? null]),
+  [...agg.entries()].map(([k, v]) => [k, v.at, v.best?.phase ?? null]),
+);
 
 // State colours: invalid values fall back per-key; valid values normalise.
 const colored = normalizeSettings({
