@@ -1,6 +1,6 @@
 {
   "name": "dsh-fans-session-monitor",
-  "version": "1.3.4",
+  "version": "1.3.5",
   "private": true,
   "description": "fans会话状态监测总览：侧栏按活动排序、六种状态高亮、当前选中框，以及跨工作区会话总览、筛选、现场恢复和手动状态修正。",
   "author": "fanslater",

@@ -531,9 +531,12 @@ const texts = (node, out = []) => {
   return out;
 };
 const page = texts(SettingsPage({ view: "page" })).join(" ");
-for (const needle of ["fans会话状态监测总览", "高亮会话行", "长时间无输出提示", "保存配置", "恢复默认"]) {
+for (const needle of ["fans会话状态监测总览", "启用侧栏状态高亮", "高亮会话行", "长时间无输出提示", "保存配置", "恢复默认"]) {
   assert.ok(page.includes(needle), `config missing ${needle}`);
 }
+// 侧栏总开关必须在配置页可改，否则一旦被存成 false 就再也打不开。
+assert.equal(normalizeSettings({}).sidebarEnabled, true);
+assert.equal(normalizeSettings({ sidebarEnabled: false }).sidebarEnabled, false);
 
 const panelCtx = {
   get: (name) => {

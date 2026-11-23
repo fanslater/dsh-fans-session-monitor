@@ -70,6 +70,7 @@ Registered only at `plugins.bundle.config`, never in DSH Settings. The only acti
 
 | Option | Default | Meaning |
 |---|---:|---|
+| Enable sidebar state highlighting | on | off stops ordering, tinting and state words in the sidebar; the overview is unaffected |
 | Order workspaces by last activity | on | off keeps the official order |
 | Highlight Session rows | on | bar, tint, ring, title colour, trailing state word |
 | Highlight workspace headers | on | header tint, bar, badge |

@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.3.5] — 2026-11-23
+
+- Exposed the previously hidden sidebar master switch as 「启用侧栏状态高亮」 on the
+  plugin page. Turning it off now also drops the `order` styles and the flex
+  list marker, so the sidebar really returns to DSH's own order and look instead
+  of staying half-styled; a stored `false` can be switched back on from the page.
+- Redrew all four state-guide figures for the seven-state model: the state
+  palette, the row anatomy, the transition/funnel diagram, and the sidebar vs
+  overview comparison. The six-state figure was replaced by
+  `01-seven-states.png`.
+- Config tables in both READMEs and the state guide document the new switch;
+  tests assert it renders on the page and that the default is on.
+
 ## [1.3.4] — 2026-11-23
 
 - Documentation audit, no behaviour change: the English README and the state
