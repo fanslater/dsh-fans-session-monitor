@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "fans Session Monitor Overview",
-    "description": "Orders the sidebar by each workspace's newest session activity, mirrors the six Session Overview states on rows and workspace headers, and marks the current session with a 2px violet edge border. The sidebar and overview share one status resolver, final-state cache, and manual correction store; the overview provides six buckets, counts, filters, click-to-open, and shutdown-scene restore. A Host interruption, user stop, or failure is interrupted; a normal completion is green unread until selected, then grey seen; long-running work is never marked interrupted merely because no new log arrived. All options live on this plugin's detail page.",
-    "detail": "README.md"
+    "description": "Orders the sidebar by each workspace's newest session activity, mirrors the seven Session Overview states on rows and workspace headers, and marks the current session with a 2px violet edge border. The sidebar and overview share one status resolver, final-state cache, manual status corrections, and the seven-state palette; the overview provides seven buckets, counts, filters, click-to-open, and shutdown-scene restore. The states are review, waiting, running, interrupted, completed unread, completed seen, and archived (manual only); leaving the highlight system is funnelled through marking a session archived and letting it expire by the archived retention, or pressing clear status mark. Long-running work is never treated as interrupted merely because it stopped logging. All options live on this plugin's detail page.",
+    "detail": "README.en.md"
   }
 }

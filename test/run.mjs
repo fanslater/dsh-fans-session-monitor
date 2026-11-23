@@ -1,5 +1,5 @@
 import assert from "node:assert";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const file = "D:/__workspace/__workspace_ai/20261105_DSH插件整理安装/plugins/dsh-fans-session-monitor/lib/client.js";
@@ -62,7 +62,57 @@ vm.createContext(sandbox);
 sandbox.localStorage = sandbox.window.localStorage;
 vm.runInContext(readFileSync(file, "utf8"), sandbox, { filename: file });
 
-const { resolveStatus, normalizeSettings, readSettings, setOverride, clearOverride, SettingsPage, updateSettings, collectLive, rememberSticky, forgetSticky, injectRuntime, clearRuntime, BUCKETS, PHASE_LABELS, MENU_ICONS, normalizeOverrides, aggregateWorkspaces, isUngroupedHeaderKey, clearCorrection, clearStateMark } = captured.__test;
+const { resolveStatus, normalizeSettings, readSettings, setOverride, clearOverride, SettingsPage, updateSettings, collectLive, rememberSticky, forgetSticky, injectRuntime, clearRuntime, BUCKETS, PHASE_LABELS, MENU_ICONS, normalizeOverrides, aggregateWorkspaces, isUngroupedHeaderKey, clearCorrection, clearStateMark, loadBootScene, sceneSnapshot } = captured.__test;
+
+// "保存配置后必须立即生效"：解析器每次都读取当前 settings，下面逐项验证
+// 同一份会话数据在不同设置下得到不同结果（而不是要重启才变）。
+const liveRun = { id: "s-config", updatedAt: Date.now() - 3 * 3600 * 1000, running: true, agentAvailable: true, pending: null, unread: false, subagents: 0 };
+assert.ok(resolveStatus(liveRun, normalizeSettings({ quietRunMinutes: 30 })).note.includes("无新输出"));
+assert.equal(resolveStatus(liveRun, normalizeSettings({ quietRunMinutes: 0 })).note, "运行中");
+assert.equal(normalizeSettings({ quietRunMinutes: 0 }).quietRunMinutes, 0, "0 must be preserved, not treated as empty");
+
+const idleSeen = { ...liveRun, running: false, updatedAt: Date.now() };
+rememberSticky("s-config", "seen", Date.now());
+assert.equal(resolveStatus(idleSeen, normalizeSettings({ stickyColors: true, showSeen: true })).bucket, "seen");
+assert.equal(resolveStatus(idleSeen, normalizeSettings({ stickyColors: false })).bucket, null, "stickyColors off must drop the retained colour");
+rememberSticky("s-config", "seen", Date.now());
+assert.equal(resolveStatus(idleSeen, normalizeSettings({ showSeen: false })).bucket, null, "showSeen off must hide the seen state");
+forgetSticky("s-config");
+
+// stickyHours is read at resolve time: a 2h-old mark expires at 1h but holds at 24h.
+const marked2hAgo = Date.now() - 2 * 3600 * 1000;
+setOverride("s-config", "archived", idleSeen.updatedAt, marked2hAgo);
+assert.notEqual(resolveStatus({ ...idleSeen, id: "s-config" }, normalizeSettings({ stickyHours: 1 })).source, "manual");
+// The expired attempt cleared the mark, so re-mark before the 24h check.
+setOverride("s-config", "archived", idleSeen.updatedAt, marked2hAgo);
+assert.equal(resolveStatus({ ...idleSeen, id: "s-config" }, normalizeSettings({ stickyHours: 24 })).bucket, "archived");
+clearOverride("s-config");
+
+// The save path itself must persist and be readable straight away.
+updateSettings({ quietRunMinutes: 5, stickyHours: 48 });
+const stored = readSettings();
+assert.equal(stored.quietRunMinutes, 5);
+assert.equal(stored.stickyHours, 48);
+updateSettings({ quietRunMinutes: 30, stickyHours: 24 });
+
+// 「恢复上次关闭时的现场」/「现场有效期」改动必须立即生效，而不是等重启。
+const SCENE_KEY = "dsh-session-overview.scene.v1";
+const scenePayload = { version: 1, savedAt: Date.now(), sessions: { "s-scene": { running: true, pending: null, unread: false, lastActivity: Date.now(), seenAt: 0 } } };
+sandbox.localStorage.setItem(SCENE_KEY, JSON.stringify(scenePayload));
+loadBootScene(normalizeSettings({ restoreScene: true, sceneHours: 24 }));
+assert.equal(sceneSnapshot().hasBoot, true, "restoreScene on must load the saved scene");
+loadBootScene(normalizeSettings({ restoreScene: false, sceneHours: 24 }));
+assert.equal(sceneSnapshot().hasBoot, false, "turning restoreScene off must clear the loaded scene");
+assert.equal(sceneSnapshot().summary, null, "turning restoreScene off must clear the banner summary");
+loadBootScene(normalizeSettings({ restoreScene: true, sceneHours: 24 }));
+assert.equal(sceneSnapshot().hasBoot, true, "re-enabling must reload the scene");
+const staleScene = { version: 1, savedAt: Date.now() - 48 * 3600 * 1000, sessions: { "s-scene": { running: true, pending: null, unread: false, lastActivity: Date.now(), seenAt: 0 } } };
+sandbox.localStorage.setItem(SCENE_KEY, JSON.stringify(staleScene));
+loadBootScene(normalizeSettings({ restoreScene: true, sceneHours: 24 }));
+assert.equal(sceneSnapshot().hasBoot, false, "a scene older than sceneHours must be dropped");
+loadBootScene(normalizeSettings({ restoreScene: true, sceneHours: 72 }));
+assert.equal(sceneSnapshot().hasBoot, true, "raising sceneHours must accept the same scene");
+sandbox.localStorage.removeItem(SCENE_KEY);
 
 // Every bucket must have a trailing state word; a missing entry renders the
 // literal "undefined" on the row (regression: archived had no label).
@@ -527,4 +577,16 @@ const panelPage = texts(captured.__test.PanelPage({ ctx: panelCtx })).join(" ");
 for (const needle of ["会话总览", "已完成 · 已查看"]) {
   assert.ok(panelPage.includes(needle), `panel missing ${needle}`);
 }
+// 插件详情页读取 locale 的 meta.detail 指向的文档；文件改名后曾指向已删除的
+// README.zh.md，详情页因此报“插件声明的详细介绍文件无效”。
+const pkgDir = file.replace(/\/lib\/client\.js$/, "");
+const pkgFiles = JSON.parse(readFileSync(`${pkgDir}/package.json`, "utf8")).files;
+for (const [localePath, expectEnglish] of [["locale/zh.json", false], ["locale/en.json", true]]) {
+  const meta = JSON.parse(readFileSync(`${pkgDir}/${localePath}`, "utf8")).meta;
+  assert.ok(typeof meta.detail === "string" && meta.detail.length > 0, `${localePath} meta.detail missing`);
+  assert.ok(existsSync(`${pkgDir}/${meta.detail}`), `${localePath} meta.detail points to a missing file: ${meta.detail}`);
+  assert.ok(pkgFiles.includes(meta.detail), `${meta.detail} must be listed in package.json files`);
+  assert.equal(meta.detail.includes(".en."), expectEnglish, `${localePath} points at the wrong language document: ${meta.detail}`);
+}
+
 console.log("session monitor checks passed");

@@ -1,5 +1,43 @@
 # Changelog
 
+## [1.3.3] — 2026-11-23
+
+- Fixed the plugin detail page error “插件声明的详细介绍文件无效”: `locale/zh.json`
+  still pointed `meta.detail` at `README.zh.md`, which no longer exists after the
+  documentation was renamed, and `locale/en.json` pointed at the Chinese
+  `README.md`. Chinese now resolves to `README.md`, English to `README.en.md`.
+- Refreshed both locale descriptions, which still described six states, six
+  buckets, and a grey 已查看 — they now describe the seven-state model, the
+  archived funnel, and the manual-only 已完结.
+- Added a packaging guard test: every locale `meta.detail` must exist, be listed
+  in `package.json` `files`, and point at the right language document.
+
+## [1.3.2] — 2026-11-23
+
+- Made “save → effective” structural: `persistSettings` now also publishes a
+  status tick, so the sidebar and the overview always recompute right after
+  「保存配置」 instead of relying on every surface remembering to subscribe.
+- Added immediate-effect regression tests for the resolver-driven options: the
+  quiet-run hint (`0` must disable, `30` must hint), `stickyColors`, `showSeen`,
+  and `stickyHours` (a 2h-old 「已完结」 expires at 1h but holds at 24h), plus the
+  save path persisting and being readable at once.
+
+## [1.3.1] — 2026-11-23
+
+- Configuration audit. Every item on the plugin page was traced to its runtime
+  consumer; three were not actually effective:
+  - 「恢复上次关闭时的现场」and 「现场有效期」were only read once at startup, so
+    switching them off (or changing the window) left the old scene overlaying the
+    sidebar and overview until a restart. A settings watcher now reloads or clears
+    the scene immediately, and `loadBootScene` resets the banner summary too.
+  - 「运行停止时播放脉冲」was coupled to 「高亮会话行」: with row highlighting off
+    the mark was always null, so no running→stopped transition was ever seen.
+    The pulse now tracks the real phase.
+  - dead `overviewEnabled` key removed (it was normalised but never read; it was
+    never exposed on the page).
+- Regression tests for the scene setting: enable/disable, expired scene, and
+  raising `sceneHours` must all take effect without a restart.
+
 ## [1.3.0] — 2026-11-23
 
 - Fixed the 「未分组」 section still reordering on collapse/expand. A live DOM
