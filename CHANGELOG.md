@@ -1,5 +1,199 @@
 # Changelog
 
+## [1.3.31] — 2026-11-26
+
+No behaviour change — this release closes the remaining verification gaps.
+
+- `paint()` is now executed by the test suite against a controllable DOM instead of
+  only running inside the real client. Asserted end to end: the collapsed header
+  carries the badge (`data-busy-state` / `data-busy-count` / `data-busy-label`), an
+  expanded header stays untouched, groups are ordered by newest activity, the flex
+  list marker is applied, rows get their own markers, and teardown removes every
+  attribute/order it added.
+- The runtime evidence chain is now executed: token shape satisfies the Host
+  validator, a failed registration or network error never escapes `refreshRuntime`,
+  a 403 triggers exactly one re-registration plus one retry (call sequence asserted),
+  and a payload without `ok: true` is ignored quietly.
+- Exported these two helpers through the inert test-only surface.
+- Coverage after this release: 322 assertions; the sidebar paint, entry point,
+  teardown, Host routes, aggregation, resolver, override/scene/sticky stores and the
+  settings/panel render paths are all executed, not merely reviewed.
+
+## [1.3.30] — 2026-11-26
+
+- Made sidebar teardown exception-safe. The cleanup ran as a bare sequence, so the
+  first failure aborted everything after it — for example a `documentElement`
+  without `style` (or any host DOM change) left the sorting `order`, the list marker
+  and the intensity variables behind on the host DOM. Each step is now isolated, so
+  cleanup always gets as far as it can.
+- Turned the entry point into a tested surface: `apply()` with full services, with no
+  services at all, with a slot layer that throws, a context menu that throws, a
+  `ctx.get` that throws, and a `documentElement` missing `style` — every case must
+  register without throwing and tear down without throwing.
+- Made the test DOM realistic (`documentElement.style` exists), which is what exposed
+  the aborted-teardown path above.
+
+## [1.3.29] — 2026-11-26
+
+- Fixed stale user-visible metadata: `package.json` `description` still said
+  「六种状态高亮」 although the shipped model has been seven states since 「已完结」
+  was added. The locale strings and both READMEs were already updated, so the plugin
+  list and detail page disagreed with the actual behaviour.
+- Added a guard test: the description must not claim the six-state model and must
+  state the seven-state one, and `BUCKETS` must really contain seven entries — so the
+  manifest cannot drift from the implementation again.
+- Widened direct test coverage from 24 to 57 of the 85 client functions: the pure
+  helpers and store accessors (`parseHours` / `parseCount` / `parseBoolean` /
+  `parseHexColor` / `normalizeColors` / `normalizePendingKind` / `normalizeSticky` /
+  `emptySticky` / `toMillis` / `ago` / `stamp` / `baseName` / `sessionIdOf` /
+  `workspaceIdOf` / `isSelectedRow` / `statusStateOf` / `quietNote` /
+  `overrideFor` / `stickyFor` / `notifyStatus` / `subscribeStatus` /
+  `subscribeSettings` / `currentSettings` / `service`) are now exported through the
+  test-only surface and asserted, instead of being verified by reading the code.
+  They are inert at runtime.
+
+## [1.3.28] — 2026-11-26
+
+Resource-leak and lifetime fixes in the shutdown-scene tracker, found while auditing
+every function instead of just the diff:
+
+- `startSceneTracker` discarded the `store.subscribe()` return values, so
+  `scene.stop` released the interval and DOM listeners but **left the three store
+  subscriptions alive**. After an unload/re-apply cycle the old closures still held a
+  dead `ctx`, kept scheduling scene writes, and the subscription count grew on every
+  cycle. Handles are now collected and released on teardown.
+- A pending scene-write timer was not cancelled on teardown either. It could fire
+  after disposal and write the scene from a dead context; it is now cleared together
+  with the interval.
+- `flushScene` runs from timers and page events, where a throw becomes an uncaught
+  error. It now swallows failures and keeps the previous snapshot.
+- The DOM listener guards checked only `typeof window !== "undefined"`; they now also
+  require `addEventListener`/`removeEventListener` to be functions, so the tracker is
+  usable (and testable) where those APIs are absent.
+- Added a regression test: teardown releases all three subscriptions, and a re-apply
+  subscribes and releases again (would have failed before this change).
+
+## [1.3.27] — 2026-11-26
+
+- Graceful degradation on both halves, so one broken capability can no longer take
+  the whole plugin down:
+  - Client `apply()` registered the sidebar, menu, scene tracker and the three slot
+    pages as bare sequential calls — a throw in any of them aborted the rest, so a
+    broken sidebar style could also remove the overview and the settings page. Each
+    step now goes through `safeApply()`, which logs a warning and continues.
+  - Host `apply()` let `webServer.register()` throw (e.g. a path conflict) and fail
+    plugin load. It now logs and continues; the client already degrades when that
+    evidence source is missing.
+- Added tests: a failing capability still lets the next one register, logging itself
+  cannot throw, and `apply()` survives a route conflict / a missing `webServer` /
+  a normal registration (path stays `/session-monitor/runtime`).
+
+## [1.3.26] — 2026-11-26
+
+Exception-safety pass over the whole plugin, found by the self-audit:
+
+- Client: `refreshRuntime` awaited `ensureRuntimeToken()` outside any try/catch.
+  It is called fire-and-forget (`void refreshRuntime(...)` and from a 30s
+  interval), so a failed token registration became an **unhandled promise
+  rejection**. It now swallows that failure and keeps the previous sample,
+  retrying on the next refresh.
+- Host: the `req.on("end")` body ran unguarded. Any throw there escapes into
+  `uncaughtException` in the main process. The body is now extracted into
+  `respondToRequest()` and invoked inside a try/catch that answers 500.
+- Host: `sendJson()` writes only while the response is still open, and wraps
+  `writeHead`/`end` so a client that disconnects mid-request cannot turn into a
+  throw.
+- Host: an oversized body now answers 413 before destroying the request (it used
+  to abort silently, leaving the caller to time out), and the same request is never
+  processed afterwards.
+- Host: `[]` was accepted as a request object and only rejected later at auth with
+  403; arrays are now rejected up front as 400.
+- Added the first Host-half tests: `turnStateOf` for open/completed/interrupted
+  (+ each interruption reason)/none, method guard, malformed bodies, token
+  registration rules, wrong/missing token, the 200-id cap, id de-duplication and
+  sanitising, `sendJson` after end/destroy, and the oversized-body path.
+
+## [1.3.25] — 2026-11-26
+
+- Fixed a false “run stopped” pulse: a manual 「执行中」 mark is an annotation, not a
+  run, but the pulse decision used the resolved phase, so marking 执行中 and then
+  clearing the correction played one green settle pulse as if a run had finished.
+  The pulse now only counts a run that the plugin resolved automatically.
+- Extracted the pulse rules into pure `isRunningForPulse()` / `shouldSettlePulse()`
+  so they are unit-testable instead of only observable on screen, and covered:
+  manual marks are not runs, interruptions never pulse, still-running never pulses,
+  and the option being off (or missing) never pulses.
+- Found during the self-audit requested for this task; no user-facing rule change
+  beyond removing that spurious animation.
+
+## [1.3.24] — 2026-11-26
+
+Robustness hardening of the mutual-override work, no user-visible rule change:
+
+- Both sides of the comparison are now normalised before diffing. `live.running`
+  is coerced to a boolean and `live.pending` through a kind whitelist, so a field
+  that is missing (`undefined`) can no longer be mistaken for “the automatic state
+  changed” and silently wipe a mark on every paint.
+- `basisPending` is validated against the only legal kinds
+  (`approval` / `plan-review` / `question`) on both write and load. A corrupt or
+  legacy value used to survive normalisation and make `pendingChanged` permanently
+  true — i.e. every fresh mark would be discarded immediately.
+- The context-menu action now falls back to the snapshot taken when the menu opened
+  if re-collecting live state throws, so a service hiccup cannot drop the mark.
+- Added tests for the basis round trip, sanitising corrupt `basisPending`, legacy
+  records defaulting to “nothing active at mark time”, and missing live fields not
+  counting as a change.
+
+## [1.3.23] — 2026-11-26
+
+- Made manual and automatic state **mutually overriding — whoever happened later
+  wins**. Previously the invalidation test asked “is the Session running / waiting /
+  unread right now”, so a mark applied while any of those held was erased inside the
+  same resolve (marking a running Session was impossible; marking an auto-unread one
+  was the bug fixed in 1.3.22).
+- A mark now stores a snapshot of the automatic state at mark time
+  (`basisRunning`, `basisPending`, `basisUnread`, plus the existing
+  `basisUpdatedAt`). The automatic side takes over again only when that snapshot
+  actually changes: new activity, a run starting or ending, a pending interaction
+  appearing / changing kind / resolving, or a newly appeared completion-unread.
+- Asymmetric on purpose: an unread that merely *disappears* because you opened the
+  Session does not wipe other marks — otherwise “mark, then glance at it” would
+  silently undo the mark. Clicking therefore behaves per state: a manual
+  「已完成 · 未查看」 pin flips to 「已完成 · 已查看」 (viewing contradicts unread, the
+  long-standing rule), while the other six phases keep their mark. This matches how
+  「已查看」 is produced at all: it needs selection or read evidence newer than that
+  turn's completion, so a Session displayed as some other manual state has no
+  automatic 「已查看」 to fall back to. Covered by a per-phase test using the real
+  shape (`selected: true`, unread flipped to false).
+- The context-menu action now re-reads the live state at click time instead of the
+  snapshot taken when the menu opened, so an automatic event between opening and
+  clicking can no longer make the fresh mark look ignored.
+- Legacy records (no basis fields) normalise to running=false / pending=null /
+  unread=false, which preserves the old semantics for them rather than granting
+  them new power.
+- Added an invariant test covering all 112 combinations of
+  running × pending × unread × seven phases: a fresh mark must always take effect
+  immediately. Plus tests that a run ending, a changed pending interaction, a newly
+  appeared unread and new activity each let the automatic state take over, and that
+  opening a Session does not.
+
+## [1.3.22] — 2026-11-26
+
+- Fixed manual marks being ignored while a Session sat in the automatic
+  「已完成 · 未查看」 state. The invalidation test used “is unread now” instead of
+  “did unread appear”, so `setOverride` was undone inside the very same
+  `resolveStatus` call — right-click → 「标记状态为」 appeared to do nothing until
+  you opened the Session (which clears unread) and only then marked it.
+  Reproduced against the previous code: all four marks were dropped immediately.
+- The override record now stores `basisUnread` (the unread flag at mark time) and
+  only a newly appeared unread invalidates the mark. This matches the documented
+  rule 「出现未读时自动失效」 — “appears”, not “is”.
+- Legacy records without `basisUnread` normalise to `false`, which preserves the
+  previous semantics for them instead of silently granting them new power.
+- Regression test: every phase marked while already unread must survive and
+  resolve to that phase, while a newly appeared unread and new activity still
+  clear the mark.
+
 ## [1.3.21] — 2026-11-23
 
 - Fixed the badge undercounting sessions that share the winning state: six

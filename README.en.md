@@ -133,14 +133,16 @@ Corrections are stored in the shared override store
 (`dsh-plugin-session-monitor:overrides:v1`) and apply to both the sidebar and the
 overview; a corrected row reads `手动标记为…`.
 
-A correction **expires automatically** (no manual clear needed) as soon as any of these
-holds — the Session has clearly moved on:
+A manual mark and the automatic state **override each other — whoever happened later
+wins**. The mark records a snapshot of the automatic state at mark time (running,
+pending kind, unread) plus the last activity time, and the automatic side only takes
+over again when that snapshot actually **changes**:
 
-- the Session produced new activity (last activity newer than the correction's basis
-  time);
-- it entered a live running state;
-- a pending approval / question interaction appeared;
-- a completion-unread mark appeared;
+- the Session produced new activity (last activity newer than the mark's basis time);
+- a run started or ended;
+- a pending approval / question appeared, changed kind, or was resolved;
+- a new completion-unread appeared (opening the Session, which clears unread, does
+  **not** wipe other marks);
 - a correction of 「已完成 · 未查看」 is cleared by opening that Session (viewing it);
 - a correction of 「已完结」 reaches `stickyHours` counted from the mark moment.
 

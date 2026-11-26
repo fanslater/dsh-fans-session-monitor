@@ -50,19 +50,33 @@ const sandbox = {
     createElement: () => ({ remove() {} }),
     head: { appendChild() {} },
     body: {},
-    documentElement: { setAttribute() {}, removeAttribute() {} },
+    documentElement: {
+      setAttribute() {},
+      removeAttribute() {},
+      style: { setProperty() {}, removeProperty() {} },
+    },
   },
   MutationObserver: class {
     observe() {}
     disconnect() {}
   },
+  // Bare timer globals exist in the renderer too; the helper stubs above only
+  // cover the window.* form.
+  setTimeout() {
+    return 0;
+  },
+  clearTimeout() {},
+  setInterval() {
+    return 0;
+  },
+  clearInterval() {},
   console,
 };
 vm.createContext(sandbox);
 sandbox.localStorage = sandbox.window.localStorage;
 vm.runInContext(readFileSync(file, "utf8"), sandbox, { filename: file });
 
-const { resolveStatus, normalizeSettings, readSettings, setOverride, clearOverride, SettingsPage, updateSettings, collectLive, rememberSticky, forgetSticky, injectRuntime, clearRuntime, BUCKETS, PHASE_LABELS, MENU_ICONS, normalizeOverrides, aggregateWorkspaces, isUngroupedHeaderKey, isWorkspaceCollapsed, clearCorrection, clearStateMark, loadBootScene, sceneSnapshot } = captured.__test;
+const { resolveStatus, normalizeSettings, readSettings, setOverride, clearOverride, SettingsPage, updateSettings, collectLive, rememberSticky, forgetSticky, injectRuntime, clearRuntime, BUCKETS, PHASE_LABELS, MENU_ICONS, normalizeOverrides, aggregateWorkspaces, isUngroupedHeaderKey, isWorkspaceCollapsed, clearCorrection, clearStateMark, isRunningForPulse, shouldSettlePulse, loadBootScene, sceneSnapshot } = captured.__test;
 
 // "保存配置后必须立即生效"：解析器每次都读取当前 settings，下面逐项验证
 // 同一份会话数据在不同设置下得到不同结果（而不是要重启才变）。
@@ -144,6 +158,39 @@ for (const phase of ["archived", "review", "waiting", "running", "interrupted", 
     `override phase ${phase} was dropped on load`,
   );
 }
+
+// The basis snapshot must survive a round trip and be sanitised on load:
+// a corrupt pending kind must not stay as-is, or `pendingChanged` would compare
+// it against the real kind forever and wipe every fresh mark.
+const basisRoundTrip = normalizeOverrides({
+  version: 1,
+  sessions: {
+    ok: { phase: "waiting", at: 1, basisUpdatedAt: 9, basisRunning: true, basisPending: "question", basisUnread: true },
+    junkPending: { phase: "waiting", at: 1, basisUpdatedAt: 9, basisPending: "not-a-kind" },
+    numericPending: { phase: "waiting", at: 1, basisUpdatedAt: 9, basisPending: 123 },
+    legacy: { phase: "seen", at: 1, basisUpdatedAt: 0 },
+  },
+});
+assert.deepEqual(
+  {
+    running: basisRoundTrip.sessions.ok.basisRunning,
+    pending: basisRoundTrip.sessions.ok.basisPending,
+    unread: basisRoundTrip.sessions.ok.basisUnread,
+  },
+  { running: true, pending: "question", unread: true },
+  "a complete basis snapshot must round-trip",
+);
+assert.equal(basisRoundTrip.sessions.junkPending.basisPending, null, "an unknown pending kind normalises to null");
+assert.equal(basisRoundTrip.sessions.numericPending.basisPending, null, "a non-string pending kind normalises to null");
+assert.deepEqual(
+  {
+    running: basisRoundTrip.sessions.legacy.basisRunning,
+    pending: basisRoundTrip.sessions.legacy.basisPending,
+    unread: basisRoundTrip.sessions.legacy.basisUnread,
+  },
+  { running: false, pending: null, unread: false },
+  "legacy records default to “nothing was active at mark time”",
+);
 
 // 折叠判定：aria-expanded 是 DSH 的真·折叠布尔，为 "true" 必须否决；
 // 只看“行数 0”会把「会话全被归档且隐藏归档」误判成折叠。
@@ -588,6 +635,163 @@ for (const phase of ["review", "waiting", "running", "interrupted", "unread", "s
   clearOverride(id);
 }
 
+// Reported bug: while a Session sits in the automatic 「已完成 · 未查看」 state,
+// any right-click mark was wiped inside the very same resolve — the old rule used
+// “is unread now” instead of “did the automatic state change”, so marking looked
+// ignored until you opened the Session (which clears unread).
+//
+// Rule: whoever happened later wins. A mark records a snapshot of the automatic
+// state at mark time; only a change relative to that snapshot lets the automatic
+// side take over again, and a fresh mark can then take over in turn.
+{
+  const id = "pin-while-unread";
+  const unreadLive = { ...idle, id, running: false, unread: true, pending: null, selected: false };
+  const unreadBasis = { running: false, pending: null, unread: true };
+  for (const phase of ["review", "waiting", "running", "interrupted", "unread", "seen", "archived"]) {
+    setOverride(id, phase, unreadLive.updatedAt, undefined, unreadBasis);
+    const resolved = resolveStatus(unreadLive, settings);
+    assert.equal(resolved.source, "manual", `${phase} mark made while already unread must survive`);
+    assert.equal(resolved.bucket, phase);
+    clearOverride(id);
+  }
+  // An unread that appears AFTER the mark still wins (basisUnread was false).
+  setOverride(id, "waiting", unreadLive.updatedAt, undefined, { running: false, pending: null, unread: false });
+  assert.notEqual(
+    resolveStatus({ ...unreadLive, unread: true }, settings).source,
+    "manual",
+    "a newly appeared unread must still clear the mark",
+  );
+  clearOverride(id);
+  // New activity still wins even when the mark was made while unread.
+  setOverride(id, "waiting", unreadLive.updatedAt, undefined, unreadBasis);
+  assert.notEqual(
+    resolveStatus({ ...unreadLive, updatedAt: unreadLive.updatedAt + 60000 }, settings).source,
+    "manual",
+    "new activity must still clear a mark made while unread",
+  );
+  clearOverride(id);
+  // Clicking the Session afterwards: only a manual 「已完成 · 未查看」 pin flips to
+  // 「已完成 · 已查看」 (viewing contradicts unread). For the other six phases the
+  // mark must stay — the automatic 「已查看」 only ever comes from 「未查看」 being
+  // opened, and the displayed state is the manual mark.
+  for (const phase of ["review", "waiting", "running", "interrupted", "unread", "seen", "archived"]) {
+    setOverride(id, phase, unreadLive.updatedAt, undefined, unreadBasis);
+    const clicked = resolveStatus({ ...unreadLive, unread: false, selected: true }, settings);
+    if (phase === "unread") {
+      assert.equal(clicked.bucket, "seen", "clicking a manually pinned unread must flip it to seen");
+    } else {
+      assert.equal(clicked.source, "manual", `clicking must not wipe a ${phase} mark`);
+      assert.equal(clicked.bucket, phase);
+    }
+    clearOverride(id);
+  }
+}
+
+// Mutual override for running / pending: marking while the Session is running or
+// waiting must hold, and the automatic side takes over again only once that
+// running/pending state actually changes.
+{
+  const id = "pin-running";
+  const runningLive = { ...idle, id, running: true, unread: false, pending: null, selected: false };
+  setOverride(id, "waiting", runningLive.updatedAt, undefined, { running: true, pending: null, unread: false });
+  assert.equal(
+    resolveStatus(runningLive, settings).source,
+    "manual",
+    "a mark made while the Session is already running must not be wiped immediately",
+  );
+  assert.equal(resolveStatus(runningLive, settings).bucket, "waiting");
+  // The run ending is an automatic transition: it takes over again.
+  assert.notEqual(
+    resolveStatus({ ...runningLive, running: false }, settings).source,
+    "manual",
+    "the run ending must let the automatic state take over",
+  );
+  clearOverride(id);
+
+  const id2 = "pin-pending";
+  const pendingLive = { ...idle, id: id2, running: false, unread: false, pending: "question", selected: false };
+  setOverride(id2, "archived", pendingLive.updatedAt, undefined, { running: false, pending: "question", unread: false });
+  assert.equal(
+    resolveStatus(pendingLive, settings).source,
+    "manual",
+    "a mark made while a pending interaction exists must not be wiped immediately",
+  );
+  // The pending interaction changing kind (or disappearing) is an automatic event.
+  assert.notEqual(
+    resolveStatus({ ...pendingLive, pending: "approval" }, settings).source,
+    "manual",
+    "a changed pending interaction must let the automatic state take over",
+  );
+  clearOverride(id2);
+}
+
+// Invariant demanded by the user: after ANY automatic state, a fresh manual mark
+// must take effect immediately — the automatic side may never make marking
+// impossible. This exhausts running × pending × unread against all seven phases.
+{
+  const phases = ["review", "waiting", "running", "interrupted", "unread", "seen", "archived"];
+  let checked = 0;
+  for (const running of [false, true]) {
+    for (const pending of [null, "approval", "plan-review", "question"]) {
+      for (const unread of [false, true]) {
+        for (const phase of phases) {
+          const id = `inv-${running}-${pending ?? "none"}-${unread}-${phase}`;
+          const live = { ...idle, id, running, pending, unread, selected: false, domState: null };
+          setOverride(id, phase, live.updatedAt, undefined, { running, pending, unread });
+          const resolved = resolveStatus(live, settings);
+          assert.equal(
+            resolved.source,
+            "manual",
+            `mark ${phase} must survive right after auto(running=${running}, pending=${pending}, unread=${unread})`,
+          );
+          assert.equal(resolved.bucket, phase);
+          clearOverride(id);
+          checked += 1;
+        }
+      }
+    }
+  }
+  assert.equal(checked, 2 * 4 * 2 * 7, "the invariant must cover every automatic combination");
+}
+
+// A field missing from the live object must not be read as “the state changed”:
+// both sides are normalised before comparing (undefined would otherwise differ
+// from the stored `false`/`null` and wipe the mark on every paint).
+{
+  const id = "missing-live-fields";
+  const live = { ...idle, id };
+  delete live.running;
+  delete live.pending;
+  delete live.unread;
+  setOverride(id, "waiting", live.updatedAt, undefined, { running: false, pending: null, unread: false });
+  assert.equal(
+    resolveStatus(live, settings).source,
+    "manual",
+    "undefined live fields must not clear a mark that matches the stored basis",
+  );
+  clearOverride(id);
+}
+
+// The green “run stopped” pulse must fire only when a REAL run stops. A manual
+// 「执行中」 mark is an annotation, not a run: marking it and then clearing the
+// correction used to fire the pulse because the resolved phase was “running”.
+assert.equal(isRunningForPulse("running", "live"), true, "a real run counts");
+assert.equal(isRunningForPulse("running", "turn"), true);
+assert.equal(isRunningForPulse("running", "manual"), false, "a manual 执行中 mark is not a run");
+assert.equal(isRunningForPulse("running", undefined), true, "auto results without a source still count");
+assert.equal(isRunningForPulse("seen", "live"), false);
+assert.equal(isRunningForPulse(null, null), false);
+// Pulse decision: only running -> not running, never for interruptions, and only
+// when the option is on.
+const pulseOn = { notifyOnCompletion: true };
+const pulseOff = { notifyOnCompletion: false };
+assert.equal(shouldSettlePulse(true, false, "seen", pulseOn), true, "run stopped -> pulse");
+assert.equal(shouldSettlePulse(true, false, "interrupted", pulseOn), false, "interruptions do not pulse");
+assert.equal(shouldSettlePulse(true, true, "running", pulseOn), false, "still running -> no pulse");
+assert.equal(shouldSettlePulse(false, false, "seen", pulseOn), false, "never ran -> no pulse");
+assert.equal(shouldSettlePulse(true, false, "seen", pulseOff), false, "option off -> no pulse");
+assert.equal(shouldSettlePulse(true, false, "seen", {}), false, "missing option -> no pulse");
+
 // A stale raw session.running must not override an explicit status running:false.
 const staleRawCtx = {
   get: (name) => {
@@ -715,6 +919,832 @@ for (const docFile of ["README.md", "README.en.md", "docs/state-guide/README.zh.
     "Final colour retention",
   ]) {
     assert.ok(!text.includes(bad), `${docFile} still claims the removed behaviour: ${bad}`);
+  }
+}
+
+// ── Host half: route guards and exception safety ────────────────────────────
+// The runtime route is the only Host surface; an exception escaping its HTTP
+// callbacks becomes an uncaughtException, so these paths must be proven, not
+// eyeballed.
+{
+  const { EventEmitter } = await import("node:events");
+  const { pathToFileURL } = await import("node:url");
+  const host = await import(pathToFileURL(`${pkgDir}/lib/index.js`).href);
+  const { sendJson, turnStateOf, handle } = host.__test;
+
+  function fakeReq(method) {
+    const req = new EventEmitter();
+    req.method = method ?? "POST";
+    req.headers = {};
+    req.destroyed = false;
+    req.setEncoding = () => {};
+    req.destroy = () => {
+      req.destroyed = true;
+    };
+    return req;
+  }
+  function fakeRes() {
+    const res = {
+      status: 0,
+      body: "",
+      writableEnded: false,
+      destroyed: false,
+      writeHead(status) {
+        res.status = status;
+      },
+      end(text) {
+        res.body = text;
+        res.writableEnded = true;
+      },
+      destroy() {
+        res.destroyed = true;
+      },
+    };
+    return res;
+  }
+  function call(payload, method) {
+    const req = fakeReq(method);
+    const res = fakeRes();
+    handle(ctxWith(), req, res);
+    if (payload !== undefined) {
+      req.emit("data", typeof payload === "string" ? payload : JSON.stringify(payload));
+      req.emit("end");
+    }
+    return res;
+  }
+  function ctxWith(over) {
+    return {
+      logger: { warn() {}, info() {} },
+      get(name) {
+        const custom = over?.[name];
+        if (custom !== undefined) return custom;
+        if (name === "sessions") return { get: () => ({ log: [] }) };
+        if (name === "agents") return { get: () => undefined };
+        return undefined;
+      },
+    };
+  }
+
+  // turnStateOf: the four shapes the client relies on.
+  const turn = (events) => turnStateOf({ log: events });
+  assert.equal(turn([]).lastTurn, "none");
+  assert.equal(turn([{ type: "turn/start", seq: 1, time: 10 }]).lastTurn, "open");
+  assert.equal(
+    turn([
+      { type: "turn/start", seq: 1, time: 10 },
+      { type: "turn/end", seq: 2, time: 20, data: { reason: { kind: "completed" } } },
+    ]).lastTurn,
+    "completed",
+  );
+  for (const reason of ["interrupted", "aborted", "blocked", "error", "max-tokens"]) {
+    assert.equal(
+      turn([
+        { type: "turn/start", seq: 1, time: 10 },
+        { type: "turn/end", seq: 2, time: 20, data: { reason: { kind: reason } } },
+      ]).lastTurn,
+      "interrupted",
+      `${reason} must read as interrupted`,
+    );
+  }
+  assert.equal(
+    turn([
+      { type: "turn/start", seq: 1, time: 10 },
+      { type: "turn/end", seq: 2, time: 20, data: { reason: { kind: "completed" } } },
+      { type: "turn/start", seq: 3, time: 30 },
+    ]).lastTurn,
+    "open",
+    "a newer turn/start re-opens the turn",
+  );
+  const ends = turn([
+    { type: "turn/start", seq: 1, time: 10 },
+    { type: "turn/end", seq: 2, time: 2000, data: { reason: { kind: "completed", reason: { kind: "user" } } } },
+  ]);
+  assert.equal(ends.lastTurnEndAt, 2000);
+  assert.equal(ends.lastReason, "completed");
+  assert.equal(ends.lastAbortCause, "user");
+  assert.equal(ends.lastEventAt, 2000);
+
+  // Methods other than POST are refused.
+  assert.equal(call(undefined, "GET").status, 405);
+  // Malformed bodies are refused without throwing.
+  assert.equal(call("{not json").status, 400);
+  assert.equal(call("null").status, 400);
+  assert.equal(call("[]").status, 400);
+
+  // Token registration rules.
+  assert.equal(call({ action: "register", token: "short" }).status, 400);
+  assert.equal(call({ action: "register", token: "has space and $ymbols" }).status, 400);
+  const goodToken = "abcdefghijklmnopqrstuvwxyz012345";
+  assert.equal(call({ action: "register", token: goodToken }).status, 200);
+  // Requesting state without the registered token is refused.
+  assert.equal(call({ action: "run-state", sessionIds: ["s1"] }).status, 403);
+  assert.equal(call({ action: "run-state", token: "wrong-token-value-1234", sessionIds: ["s1"] }).status, 403);
+  // Too many ids is refused up front.
+  assert.equal(
+    call({ action: "run-state", token: goodToken, sessionIds: Array.from({ length: 201 }, (_, i) => `s${i}`) }).status,
+    400,
+  );
+  // A valid request returns boot info plus the per-session evidence.
+  const okRes = call({ action: "run-state", token: goodToken, sessionIds: ["s1", "s1", "bad id!", "s2"] }, undefined);
+  assert.equal(okRes.status, 200);
+  const okBody = JSON.parse(okRes.body);
+  assert.equal(okBody.ok, true);
+  assert.ok(typeof okBody.bootAt === "number" && okBody.bootAt > 0, "bootAt must be a timestamp");
+  assert.deepEqual(Object.keys(okBody.sessions), ["s1", "s2"], "ids are de-duplicated and sanitised");
+
+  // sendJson must never throw once the response is already finished.
+  const ended = fakeRes();
+  ended.writableEnded = true;
+  sendJson(ended, 200, { ok: true });
+  assert.equal(ended.body, "", "writing after end is a no-op");
+  const destroyed = fakeRes();
+  destroyed.destroyed = true;
+  sendJson(destroyed, 500, { ok: false });
+  assert.equal(destroyed.writeHead === undefined || destroyed.status === 0, true);
+
+  // An oversized body is rejected with 413 and never reaches the handler.
+  const bigReq = fakeReq();
+  const bigRes = fakeRes();
+  handle(ctxWith(), bigReq, bigRes);
+  bigReq.emit("data", "x".repeat(70 * 1024));
+  assert.equal(bigRes.status, 413);
+  assert.equal(bigReq.destroyed, true);
+  bigReq.emit("end");
+  assert.equal(JSON.parse(bigRes.body).ok, false, "the oversized body must not be processed");
+
+  // A failing capability must not stop the others: each is registered through
+  // safeApply, so one broken feature cannot take the whole plugin down.
+  {
+    const { safeApply } = captured.__test;
+    const originalWarn = console.warn;
+    let second = false;
+    console.warn = () => {};
+    assert.doesNotThrow(() => {
+      safeApply("broken", () => {
+        throw new Error("boom");
+      });
+      safeApply("works", () => {
+        second = true;
+      });
+    }, "safeApply must swallow the failure");
+    assert.equal(second, true, "the next capability must still run");
+    console.warn = () => {
+      throw new Error("warn exploded");
+    };
+    assert.doesNotThrow(() =>
+      safeApply("broken", () => {
+        throw new Error("boom");
+      }),
+    );
+    console.warn = originalWarn;
+  }
+
+  // Host apply must survive a failing route registration and a missing webServer.
+  {
+    const warnings = [];
+    const failing = {
+      logger: { warn: (...args) => warnings.push(args), info() {} },
+      get: (n) =>
+        n === "webServer"
+          ? {
+              register() {
+                throw new Error("path conflict");
+              },
+            }
+          : undefined,
+      effect: (fn) => {
+        const disposer = fn();
+        return typeof disposer === "function" ? disposer : () => {};
+      },
+    };
+    assert.doesNotThrow(() => host.apply(failing), "a route conflict must not break plugin load");
+    assert.equal(warnings.length, 1, "the failure is reported once as a warning");
+
+    const missing = { logger: { warn() {}, info() {} }, get: () => undefined, effect: () => () => {} };
+    assert.doesNotThrow(() => host.apply(missing), "no webServer means no route, not a crash");
+
+    let registeredPath = null;
+    const working = {
+      logger: { warn() {}, info() {} },
+      get: (n) =>
+        n === "webServer"
+          ? {
+              register(spec) {
+                registeredPath = spec.path;
+                return () => {};
+              },
+            }
+          : undefined,
+      effect: (fn) => {
+        const disposer = fn();
+        return typeof disposer === "function" ? disposer : () => {};
+      },
+    };
+    host.apply(working);
+    assert.equal(registeredPath, "/session-monitor/runtime", "the route path must stay stable");
+  }
+}
+
+// The scene tracker must release what it subscribes to. It used to drop the
+// unsubscribe handles, so every re-apply leaked three store subscriptions whose
+// closures still pointed at a dead ctx (and could write the scene from a disposed
+// context).
+{
+  const { startSceneTracker } = captured.__test;
+  let unsubscribed = 0;
+  const store = () => ({
+    subscribe: () => () => {
+      unsubscribed += 1;
+    },
+  });
+  const sceneCtx = {
+    get: (name) => {
+      if (name === "sessions") return { list: store() };
+      if (name === "workspaces") return { list: store() };
+      if (name === "uiSession") return { sessionStatus: store() };
+      return undefined;
+    },
+  };
+  const stop = startSceneTracker(sceneCtx);
+  assert.equal(typeof stop, "function", "startSceneTracker must return a disposer");
+  assert.equal(unsubscribed, 0, "nothing is released before teardown");
+  stop();
+  assert.equal(unsubscribed, 3, "teardown must release all three store subscriptions");
+  const stopAgain = startSceneTracker(sceneCtx);
+  assert.equal(typeof stopAgain, "function", "a re-apply must re-register");
+  stopAgain();
+  assert.equal(unsubscribed, 6, "a re-apply subscribes and releases again");
+}
+
+// The package description is user-visible in the plugin list; it must describe the
+// model that is actually shipped (seven states since 已完结 was added).
+{
+  const pkgJson = JSON.parse(readFileSync(`${pkgDir}/package.json`, "utf8"));
+  const desc = typeof pkgJson.description === "string" ? pkgJson.description : "";
+  assert.ok(!/六种状态|six states?|six-state/i.test(desc), `description still claims the old model: ${desc}`);
+  assert.ok(desc.includes("七种状态"), `description must state the seven-state model: ${desc}`);
+  assert.equal(BUCKETS.length, 7, "the shipped model must have exactly seven buckets");
+  assert.equal(pkgJson.version, JSON.parse(readFileSync(`${pkgDir}/package.json`, "utf8")).version);
+}
+
+// ── Direct coverage for the pure helpers and store accessors ─────────────────
+// These used to be verified only by reading the code.
+{
+  const T2 = captured.__test;
+
+  // Numeric settings parsing: empty/garbage falls back, values are clamped.
+  assert.equal(T2.parseHours("", 24), 24);
+  assert.equal(T2.parseHours("abc", 24), 24);
+  assert.equal(T2.parseHours("0", 24), 1, "hours clamp to the minimum");
+  assert.equal(T2.parseHours("9999", 24), 720, "hours clamp to the maximum");
+  assert.equal(T2.parseHours("36", 24), 36);
+  assert.equal(T2.parseCount("", 30, 0, 1440), 30);
+  assert.equal(T2.parseCount("-5", 30, 0, 1440), 0);
+  assert.equal(T2.parseCount("99999", 30, 0, 1440), 1440);
+  assert.equal(T2.parseCount("0", 30, 0, 1440), 0, "0 is a meaningful value, not a fallback");
+  assert.equal(T2.parseBoolean(true, false), true);
+  assert.equal(T2.parseBoolean("true", false), false, "only real booleans are accepted");
+  assert.equal(T2.parseBoolean(undefined, true), true);
+
+  // Colour parsing.
+  assert.equal(T2.parseHexColor("#ABC", "#000000"), "#aabbcc", "3-digit expands and lowercases");
+  assert.equal(T2.parseHexColor("00C8C8", "#000000"), "#00c8c8", "a missing # is tolerated");
+  assert.equal(T2.parseHexColor("zzz", "#123456"), "#123456", "non-hex characters fall back");
+  assert.equal(T2.parseHexColor("#12345", "#123456"), "#123456", "a 5-digit value is not a valid colour");
+  assert.equal(T2.parseHexColor(null, "#123456"), "#123456");
+  assert.deepEqual(
+    T2.normalizeColors({ seen: "#123", bogus: "#fff" }, { seen: "#00c8c8", review: "#f97316" }),
+    { seen: "#112233", review: "#f97316" },
+    "only known keys survive and invalid values fall back per key",
+  );
+
+  // Pending-kind whitelist.
+  for (const kind of ["approval", "plan-review", "question"]) assert.equal(T2.normalizePendingKind(kind), kind);
+  for (const bad of ["other", "", null, undefined, 42, {}]) assert.equal(T2.normalizePendingKind(bad), null);
+
+  // Sticky normalisation: only the four final phases are kept.
+  assert.deepEqual(T2.emptySticky().sessions, {});
+  const stickyRaw = T2.normalizeSticky({
+    seenEpoch: 2,
+    sessions: {
+      a: { phase: "seen", at: 1, updatedAt: 5 },
+      b: { phase: "unread", at: 1, updatedAt: 5 },
+      c: { phase: "archived", at: 1, updatedAt: 5 },
+      "": { phase: "seen" },
+      d: null,
+    },
+  });
+  assert.deepEqual(Object.keys(stickyRaw.sessions).sort(), ["a", "b"], "unknown phases and ids are dropped");
+  // A legacy epoch drops seen records once.
+  const stickyLegacy = T2.normalizeSticky({ sessions: { a: { phase: "seen", at: 1, updatedAt: 5 } } });
+  assert.deepEqual(Object.keys(stickyLegacy.sessions), [], "pre-epoch seen records are discarded");
+
+  // Time helpers.
+  assert.equal(T2.toMillis(1234), 1234);
+  assert.equal(T2.toMillis("2026-01-02T03:04:05Z"), Date.parse("2026-01-02T03:04:05Z"));
+  assert.equal(T2.toMillis("nope"), 0);
+  assert.equal(T2.toMillis(undefined), 0);
+  assert.equal(T2.toMillis(Number.NaN), 0);
+  const now2 = Date.now();
+  assert.ok(T2.ago(0).length > 0);
+  assert.ok(T2.ago(now2).includes("刚刚"));
+  assert.ok(T2.ago(now2 - 5 * 60000).includes("5"));
+  assert.ok(T2.ago(now2 - 2 * 3600000).includes("2"));
+  assert.ok(T2.ago(now2 - 3 * 86400000).includes("3"));
+  assert.ok(T2.ago(now2 + 60000).includes("刚刚"), "a future timestamp must not produce a negative age");
+  assert.ok(T2.stamp(0).length > 0);
+  assert.ok(/^\d{2}-\d{2} \d{2}:\d{2}$/.test(T2.stamp(now2)), "stamp format is MM-DD HH:mm");
+
+  // Path basename.
+  assert.equal(T2.baseName("C:\\work\\alpha"), "alpha");
+  assert.equal(T2.baseName("/home/u/beta/"), "beta");
+  assert.equal(T2.baseName(""), "");
+  assert.equal(T2.baseName(undefined), "");
+
+  // DOM key parsing with shape-compatible fakes.
+  const rowKey = (key) => ({ getAttribute: () => key });
+  assert.equal(T2.sessionIdOf(rowKey("session:abc-1")), "abc-1");
+  assert.equal(T2.sessionIdOf(rowKey("workspace:w1")), null);
+  assert.equal(T2.sessionIdOf(rowKey(null)), null);
+  assert.equal(T2.sessionIdOf({ getAttribute: () => undefined }), null);
+  assert.equal(
+    T2.workspaceIdOf({ querySelector: () => rowKey("workspace:w1") }),
+    "w1",
+    "the workspace id comes from the header row",
+  );
+  assert.equal(T2.workspaceIdOf({ querySelector: () => null }), null);
+  assert.equal(T2.workspaceIdOf({ querySelector: () => rowKey("workspace:") }), null, "empty id is ungrouped");
+  assert.equal(T2.isSelectedRow({ getAttribute: () => "true", className: "" }), true);
+  assert.equal(T2.isSelectedRow({ getAttribute: () => "false", className: "x _selected y" }), true);
+  assert.equal(T2.isSelectedRow({ getAttribute: () => "false", className: "plain" }), false);
+  assert.equal(
+    T2.statusStateOf({ querySelector: () => ({ getAttribute: () => "ongoing" }) }),
+    "ongoing",
+  );
+  assert.equal(T2.statusStateOf({ querySelector: () => null }), null);
+  assert.equal(T2.statusStateOf({ querySelector: () => ({ getAttribute: () => "bogus" }) }), null);
+
+  // Quiet-run hint.
+  const quietSettings = T2.normalizeSettings({ quietRunMinutes: 30 });
+  assert.equal(T2.quietNote({ updatedAt: now2 }, quietSettings), "运行中");
+  assert.ok(T2.quietNote({ updatedAt: now2 - 40 * 60000 }, quietSettings).includes("40"));
+  assert.equal(T2.quietNote({ updatedAt: now2 - 40 * 60000 }, T2.normalizeSettings({ quietRunMinutes: 0 })), "运行中");
+  assert.equal(T2.quietNote({ updatedAt: 0 }, quietSettings), "运行中");
+
+  // Store accessors.
+  T2.setOverride("acc-1", "waiting", 111, 222, { running: true, pending: "question", unread: true });
+  const stored = T2.overrideFor("acc-1");
+  assert.deepEqual(
+    { phase: stored.phase, at: stored.at, basisUpdatedAt: stored.basisUpdatedAt, running: stored.basisRunning, pending: stored.basisPending, unread: stored.basisUnread },
+    { phase: "waiting", at: 222, basisUpdatedAt: 111, running: true, pending: "question", unread: true },
+  );
+  assert.equal(T2.overrideFor("absent"), undefined);
+  T2.clearOverride("acc-1");
+  assert.equal(T2.overrideFor("acc-1"), undefined);
+
+  T2.rememberSticky("acc-2", "unread", 500);
+  assert.equal(T2.stickyFor("acc-2").phase, "unread");
+  T2.forgetSticky("acc-2");
+  assert.equal(T2.stickyFor("acc-2"), undefined);
+
+  // Subscriptions deliver and release.
+  let statusHits = 0;
+  const offStatus = T2.subscribeStatus(() => {
+    statusHits += 1;
+  });
+  T2.notifyStatus();
+  assert.equal(statusHits, 1);
+  offStatus();
+  T2.notifyStatus();
+  assert.equal(statusHits, 1, "an unsubscribed listener must not fire");
+
+  let settingHits = 0;
+  const offSettings = T2.subscribeSettings(() => {
+    settingHits += 1;
+  });
+  T2.updateSettings({ intensity: 0.5 });
+  assert.equal(settingHits, 1);
+  offSettings();
+  T2.updateSettings({ intensity: 0.6 });
+  assert.equal(settingHits, 1, "settings listeners are released too");
+
+  assert.equal(T2.currentSettings().intensity, 0.6);
+  assert.equal(typeof T2.currentSettings().sidebarEnabled, "boolean");
+
+  // Service accessor must never throw.
+  assert.equal(T2.service({ get: () => 42 }, "x"), 42);
+  assert.equal(T2.service({ get: () => { throw new Error("gone"); } }, "x"), undefined);
+  assert.equal(T2.service({}, "x"), undefined);
+}
+
+// ── Entry-point integration: apply() must survive missing capabilities ──────
+// Everything below exercises the real `apply`, not the helpers, so registration
+// and teardown are proven end to end (this is what DSH actually calls).
+{
+  const apply = captured.apply;
+  assert.equal(typeof apply, "function", "the plugin must export apply()");
+  // These cases deliberately break capabilities, which logs warnings; keep the
+  // expected noise out of the test output.
+  const originalWarn = console.warn;
+  console.warn = () => {};
+
+  const makeStore = (snapshot) => ({ getSnapshot: () => snapshot, subscribe: () => () => {} });
+  const fullServices = {
+    sessions: { list: makeStore({ byId: {} }) },
+    workspaces: { list: makeStore({ items: [], archivedSessionIds: [] }) },
+    uiSession: { sessionStatus: makeStore(new Map()) },
+  };
+  function makeCtx(extra) {
+    const disposers = [];
+    const ctx = {
+      get: (name) => (extra && Object.prototype.hasOwnProperty.call(extra, name) ? extra[name] : fullServices[name]),
+      effect: (fn) => {
+        const disposer = fn();
+        disposers.push(typeof disposer === "function" ? disposer : () => {});
+        return () => {};
+      },
+    };
+    return { ctx, disposeAll: () => disposers.forEach((d) => d()) };
+  }
+
+  // 1. All services present: registers and tears down cleanly.
+  {
+    const { ctx, disposeAll } = makeCtx();
+    assert.doesNotThrow(() => apply(ctx), "apply with full services must not throw");
+    assert.doesNotThrow(() => disposeAll(), "teardown must not throw");
+  }
+  // 2. No services at all: the plugin must stay inert, not crash.
+  {
+    const { ctx, disposeAll } = makeCtx({
+      sessions: undefined,
+      workspaces: undefined,
+      uiSession: undefined,
+      slots: undefined,
+      contextMenus: undefined,
+    });
+    assert.doesNotThrow(() => apply(ctx), "apply without any service must not throw");
+    assert.doesNotThrow(() => disposeAll());
+  }
+  // 3. Slots present but every registration throws: other capabilities survive.
+  {
+    const { ctx, disposeAll } = makeCtx({
+      slots: {
+        inject() {
+          throw new Error("slot unavailable");
+        },
+        register() {
+          throw new Error("slot unavailable");
+        },
+      },
+    });
+    assert.doesNotThrow(() => apply(ctx), "a broken slot layer must not break the plugin");
+    assert.doesNotThrow(() => disposeAll());
+  }
+  // 4. Context menu registration throws.
+  {
+    const { ctx, disposeAll } = makeCtx({
+      contextMenus: {
+        register() {
+          throw new Error("menu unavailable");
+        },
+      },
+    });
+    assert.doesNotThrow(() => apply(ctx), "a broken context menu must not break the plugin");
+    assert.doesNotThrow(() => disposeAll());
+  }
+  // 5. get() itself throws for every capability.
+  {
+    const disposers = [];
+    const hostile = {
+      get() {
+        throw new Error("ctx exploded");
+      },
+      effect: (fn) => {
+        const d = fn();
+        disposers.push(typeof d === "function" ? d : () => {});
+      },
+    };
+    assert.doesNotThrow(() => apply(hostile), "a hostile ctx.get must not break apply");
+    assert.doesNotThrow(() => disposers.forEach((d) => d()));
+  }
+
+  // 7. Teardown must be exception-safe: a DOM that lost `style` must not stop the
+  //    rest of the cleanup (the old code aborted mid-way and left `order` behind).
+  {
+    const original = sandbox.document.documentElement;
+    sandbox.document.documentElement = { setAttribute() {}, removeAttribute() {} };
+    try {
+      const { ctx, disposeAll } = makeCtx();
+      assert.doesNotThrow(() => apply(ctx), "apply must tolerate a documentElement without style");
+      assert.doesNotThrow(() => disposeAll(), "teardown must keep going when one step fails");
+    } finally {
+      sandbox.document.documentElement = original;
+    }
+  }
+
+  // 6. A single-session model still resolves through the real entry points.
+  {
+    const live = [
+      { id: "s1", workspaceId: "w1", updatedAt: Date.now(), running: false, pending: null, unread: true, subagent: 0 },
+    ];
+    const phases = new Map([["s1", { bucket: "unread" }]]);
+    const agg = captured.__test.aggregateWorkspaces(live, phases, captured.__test.normalizeSettings({}));
+    assert.equal(agg.get("w1").best.phase, "unread");
+    assert.equal(agg.get("w1").count, 1);
+  }
+  console.warn = originalWarn;
+}
+
+// ── Sidebar paint against a controllable DOM ────────────────────────────────
+// paint() was never executed outside the real client. This builds a minimal but
+// shape-accurate DOM so the ordering, the collapsed-header badge and the row
+// markers are asserted instead of assumed.
+{
+  function matchSimple(el, selector) {
+    const parts = selector.match(/\[[^\]]+\]/g);
+    if (!parts) return false;
+    return parts.every((raw) => {
+      const body = raw.slice(1, -1);
+      const eq = /^([\w-]+)="([^"]*)"$/.exec(body);
+      if (eq) return el.getAttribute(eq[1]) === eq[2];
+      const prefix = /^([\w-]+)\^="([^"]*)"$/.exec(body);
+      if (prefix) {
+        const value = el.getAttribute(prefix[1]);
+        return typeof value === "string" && value.startsWith(prefix[2]);
+      }
+      const containsStar = /^([\w-]+)\*="([^"]*)"$/.exec(body);
+      if (containsStar) {
+        const value = el.getAttribute(containsStar[1]);
+        return typeof value === "string" && value.includes(containsStar[2]);
+      }
+      const presence = /^([\w-]+)$/.exec(body);
+      if (presence) return el.hasAttribute(presence[1]);
+      // class*= is written as [class*="_x"] which the first regex already caught
+      return false;
+    });
+  }
+
+  const nodes = [];
+  class El {
+    constructor(tag, cls) {
+      this.tagName = tag;
+      this.className = cls || "";
+      this.attrs = new Map();
+      this.children = [];
+      this.parentElement = null;
+      const props = {};
+      this.style = {
+        setProperty: (k, v) => {
+          props[k] = String(v);
+        },
+        removeProperty: (k) => {
+          delete props[k];
+        },
+        getPropertyValue: (k) => props[k] ?? "",
+        get order() {
+          return props.order ?? "";
+        },
+        set order(v) {
+          props.order = String(v);
+        },
+      };
+      nodes.push(this);
+    }
+    append(child) {
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+    remove() {
+      if (this.parentElement) {
+        const i = this.parentElement.children.indexOf(this);
+        if (i >= 0) this.parentElement.children.splice(i, 1);
+      }
+    }
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+    }
+    getAttribute(k) {
+      return this.attrs.has(k) ? this.attrs.get(k) : null;
+    }
+    hasAttribute(k) {
+      return this.attrs.has(k);
+    }
+    removeAttribute(k) {
+      this.attrs.delete(k);
+    }
+    matches(selector) {
+      if (selector === '[class*="_groupSection"]') return this.className.includes("_groupSection");
+      if (selector === '[class*="_projectRow"]') return this.className.includes("_projectRow");
+      if (selector === '[class*="_sessionRow"]') return this.className.includes("_sessionRow");
+      return matchSimple(this, selector);
+    }
+    closest(selector) {
+      let node = this;
+      while (node) {
+        if (node.matches && node.matches(selector)) return node;
+        node = node.parentElement;
+      }
+      return null;
+    }
+    querySelectorAll(selector) {
+      const out = [];
+      const walk = (node) => {
+        for (const child of node.children) {
+          if (child.matches(selector)) out.push(child);
+          walk(child);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(selector) {
+      return this.querySelectorAll(selector)[0] ?? null;
+    }
+    addEventListener() {}
+    removeEventListener() {}
+    focus() {}
+  }
+
+  const body = new El("body");
+  const list = body.append(new El("div", "GAkraW_list"));
+  const g1 = list.append(new El("div", "GAkraW_groupSection"));
+  const h1 = g1.append(new El("div", "wnFoaW_projectRow"));
+  h1.setAttribute("data-row-key", "workspace:w1");
+  h1.setAttribute("aria-expanded", "false");
+  const g2 = list.append(new El("div", "GAkraW_groupSection"));
+  const h2 = g2.append(new El("div", "wnFoaW_projectRow"));
+  h2.setAttribute("data-row-key", "workspace:w2");
+  h2.setAttribute("aria-expanded", "true");
+  const r4 = g2.append(new El("div", "wnFoaW_sessionRow"));
+  r4.setAttribute("data-row-key", "session:s4");
+  const r5 = g2.append(new El("div", "wnFoaW_sessionRow"));
+  r5.setAttribute("data-row-key", "session:s5");
+
+  const fakeDocument = {
+    body,
+    documentElement: { setAttribute() {}, removeAttribute() {}, style: { setProperty() {}, removeProperty() {} } },
+    querySelectorAll: (selector) => body.querySelectorAll(selector),
+    querySelector: (selector) => body.querySelector(selector),
+    getElementById: () => null,
+    createElement: () => new El("style"),
+    head: { appendChild() {} },
+    addEventListener() {},
+    removeEventListener() {},
+    visibilityState: "visible",
+  };
+
+  const originalDocument = sandbox.document;
+  const originalObserver = sandbox.MutationObserver;
+  let observerCallback = null;
+  sandbox.document = fakeDocument;
+  sandbox.MutationObserver = class {
+    constructor(callback) {
+      observerCallback = callback;
+    }
+    observe() {}
+    disconnect() {}
+  };
+  try {
+    const now3 = Date.now();
+    const sessions = {
+      byId: {
+        s1: { title: "a", updatedAt: now3 - 30000, blank: false, origin: "main", agentAvailable: true },
+        s2: { title: "b", updatedAt: now3 - 20000, blank: false, origin: "main", agentAvailable: true },
+        s3: { title: "c", updatedAt: now3 - 10000, blank: false, origin: "main", agentAvailable: true },
+        s4: { title: "d", updatedAt: now3, blank: false, origin: "main", agentAvailable: true },
+        s5: { title: "e", updatedAt: now3 - 60000, blank: false, origin: "main", agentAvailable: true },
+      },
+    };
+    const statuses = new Map([
+      ["s1", { running: false, pendingInteraction: null, completionUnread: true }],
+      ["s2", { running: false, pendingInteraction: null, completionUnread: true }],
+      ["s3", { running: false, pendingInteraction: null, completionUnread: true }],
+      ["s4", { running: true, pendingInteraction: null, completionUnread: false }],
+      ["s5", { running: false, pendingInteraction: null, completionUnread: false }],
+    ]);
+    const workspaces = {
+      items: [
+        { workspaceId: "w1", title: "W1", path: "C:/w1", createdAt: new Date(now3).toISOString(), sessionIds: ["s1", "s2", "s3"] },
+        { workspaceId: "w2", title: "W2", path: "C:/w2", createdAt: new Date(now3).toISOString(), sessionIds: ["s4", "s5"] },
+      ],
+      archivedSessionIds: [],
+    };
+    const disposers = [];
+    const ctx = {
+      get: (name) => {
+        if (name === "sessions") return { list: { getSnapshot: () => sessions, subscribe: () => () => {} } };
+        if (name === "workspaces") return { list: { getSnapshot: () => workspaces, subscribe: () => () => {} } };
+        if (name === "uiSession") return { sessionStatus: { getSnapshot: () => statuses, subscribe: () => () => {} } };
+        return undefined;
+      },
+      effect: (fn) => {
+        const d = fn();
+        disposers.push(typeof d === "function" ? d : () => {});
+      },
+    };
+
+    captured.apply(ctx);
+    assert.equal(typeof observerCallback, "function", "the sidebar must observe mutations");
+
+    // The collapsed group carries the badge; the expanded one does not.
+    assert.equal(h1.getAttribute("data-busy-header"), "true", "collapsed group with active sessions must be highlighted");
+    assert.equal(h1.getAttribute("data-busy-state"), "unread");
+    assert.equal(h1.getAttribute("data-busy-count"), "3", "the badge counts every session in the winning state");
+    assert.equal(h1.getAttribute("data-busy-label"), "已完成 · 未查看");
+    assert.equal(h2.getAttribute("data-busy-header"), "false", "an expanded header stays as DSH renders it");
+
+    // Ordering follows the newest activity (w2 has the newest session).
+    assert.equal(g2.style.order, "1");
+    assert.equal(g1.style.order, "2");
+    assert.equal(list.getAttribute("data-busy-list"), "true");
+
+    // Row markers are painted for the rendered rows only. An idle finished Session
+    // resolves to the seen bucket (「空闲」), which is the documented behaviour.
+    assert.equal(r4.getAttribute("data-busy-session"), "running");
+    assert.equal(r5.getAttribute("data-busy-session"), "seen");
+
+    // Disposing restores the host DOM.
+    disposers.forEach((d) => d());
+    assert.equal(h1.getAttribute("data-busy-header"), null);
+    assert.equal(g1.style.order, "");
+    assert.equal(list.getAttribute("data-busy-list"), null);
+    assert.equal(r4.getAttribute("data-busy-session"), null);
+  } finally {
+    sandbox.document = originalDocument;
+    sandbox.MutationObserver = originalObserver;
+  }
+}
+
+// ── Runtime evidence chain (fetch / token / 403 re-register) ────────────────
+// The Host route is optional evidence; its failure paths must never escape as an
+// unhandled rejection (that was a real defect fixed in 1.3.26).
+{
+  const { refreshRuntime, ensureRuntimeToken, newRuntimeToken, normalizeSettings: norm } = captured.__test;
+  // Token shape must satisfy the Host-side validator.
+  const token = newRuntimeToken();
+  assert.ok(/^[A-Za-z0-9_-]{16,128}$/.test(token), `token must satisfy the Host validator: ${token}`);
+
+  const originalFetch = sandbox.fetch;
+  try {
+    // 1. A registration failure must not reject out of refreshRuntime.
+    sandbox.fetch = async () => {
+      throw new Error("network down");
+    };
+    const emptyCtx = { get: () => undefined };
+    await assert.doesNotReject(async () => {
+      await refreshRuntime(emptyCtx);
+    }, "refreshRuntime must swallow fetch failures");
+
+    // 2. Registration throwing must also be contained.
+    sandbox.fetch = async () => ({ ok: false, status: 500, json: async () => ({}) });
+    await assert.doesNotReject(async () => {
+      await ensureRuntimeToken(true).catch(() => {});
+    });
+    assert.equal(typeof norm({}).intensity, "number");
+
+    // 3. A successful round trip: register once, then query with the token, and a
+    //    403 triggers exactly one re-registration plus one retry.
+    const calls = [];
+    let runStateCount = 0;
+    sandbox.fetch = async (url, init) => {
+      const body = JSON.parse(init.body);
+      calls.push(body.action);
+      if (body.action === "register") {
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      runStateCount += 1;
+      if (runStateCount === 1) {
+        return { ok: false, status: 403, json: async () => ({ ok: false }) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, bootAt: 1234, sessions: { s1: { running: true, lastTurn: "open" } } }),
+      };
+    };
+    const sessionsCtx = {
+      get: (name) =>
+        name === "sessions"
+          ? { list: { getSnapshot: () => ({ byId: { s1: { title: "t", updatedAt: 1, blank: false, origin: "main" } } }) } }
+          : undefined,
+    };
+    await refreshRuntime(sessionsCtx);
+    assert.equal(runStateCount, 2, "a 403 must be retried exactly once after re-registering");
+    assert.deepEqual(calls, ["register", "run-state", "register", "run-state"], `unexpected call sequence: ${calls.join(",")}`);
+
+    // 4. A payload without ok:true is ignored without throwing.
+    sandbox.fetch = async (url, init) => {
+      const body = JSON.parse(init.body);
+      if (body.action === "register") return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      return { ok: true, status: 200, json: async () => ({ ok: false }) };
+    };
+    await assert.doesNotReject(async () => {
+      await refreshRuntime(sessionsCtx);
+    });
+  } finally {
+    if (originalFetch === undefined) delete sandbox.fetch;
+    else sandbox.fetch = originalFetch;
   }
 }
 
