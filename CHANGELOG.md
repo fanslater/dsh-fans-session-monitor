@@ -1,5 +1,119 @@
 # Changelog
 
+## [1.4.5] — 2026-12-01
+
+Two more findings from executing the selection stylesheet against the host's real
+box model instead of reading it:
+
+- The state bar on a selected row was being squeezed by the coloured border. The
+  host row is 32px tall and its bar uses `inset-block: 5px` (22px tall), but
+  absolutely positioned children resolve against the **padding box**, which our
+  border shrinks — so the bar measured 22px at a 2px frame, only 18px at the new
+  3px default, and 6px at 6px. It is now explicitly sized and centred:
+  `min(calc(100% + 2 * border - 10px), 100%)`, which keeps exactly 22px and a 5px
+  gap at every width from 1 to 5px, and clamps to the padding box at 6px rather than
+  painting over the frame.
+- The trailing state word inherited `--bw-fade` from the state rule (0.82 for
+  「已完结」), so on a selected row it was fainter than the title itself. It is now
+  fully opaque while the row is selected.
+
+## [1.4.4] — 2026-12-01
+
+Verification pass over the selection feature; three real gaps closed:
+
+- 「还原默认配色」 lived inside the colour block but only reset the seven state
+  colours, so the new 「选中会话」 colour stayed at whatever was set — the button
+  silently did half its job. It now restores the seven colours **and** the selection
+  colour (the border width is not a colour and is left alone). The reset scope is
+  factored into `defaultColorPatch()` so it is unit-tested.
+- The selected row's end padding was computed from
+  `--dsh-sidebar-row-padding` (12px), but the host's own row uses `padding: 0 8px`
+  plus a 3px transparent inline border — 11px total, not 12px — so the trailing text
+  sat 1px out of place at every width. Both sides are now derived from the host's
+  real values (12px start with the workspace indent, 11px end) and stay exact for
+  any border width from 1 to 6px.
+- Documented that the sidebar master switch does not touch the selection frame,
+  which has always been independent of state colouring; the old wording
+  (「不再着色」) implied otherwise.
+- Guards added: the CSS template literal must not contain a stray backtick (that
+  broke the bundle once during this work), both padding compensations must be
+  present, and the colour reset must cover the selection colour while leaving the
+  border width untouched.
+
+## [1.4.3] — 2026-12-01
+
+Refined the default selection colour again, this time keeping the "deep violet"
+look the user actually likes instead of drifting into magenta.
+
+- 1.4.2's `#c026d3` measured well (ΔE 29.4) but sits at hue 293°, i.e. visibly
+  magenta. The default is now **`#a425f8`**: hue 276°, still a deep violet, with a
+  **minimum ΔE2000 of 27.2** to the seven state colours (closest: 「执行中」 blue) and
+  the best text-on-tint contrast of the shortlist on both themes (4.16 light /
+  3.16 dark, versus 3.72 / 3.48 for the original `#7c5cff`).
+- Calibration note for the record: after 1.4.0 the selected row carries four violet
+  cues (frame, 12% tint, title, state word) and only the 3px bar keeps the state
+  tone, so the earlier mis-clicks came from the title staying state-coloured — not
+  from violet being too close to blue. That is why the original `#7c5cff` (ΔE 16.5)
+  is now viable; it remains selectable from the config page.
+- The ΔE ≥ 25 guard still passes (16.5 for the old default, 27.2 for the new one).
+
+## [1.4.2] — 2026-12-01
+
+The default selection colour was measured against the seven default state colours
+instead of being eyeballed, and it did not hold up: `#7c5cff` sat only **ΔE2000 16.5**
+(35° of hue) away from the 「执行中」 blue `#3b82f6`, and 20.8 from the archived grey —
+the two cases where you most need to spot the open row.
+
+- New default selection colour **`#c026d3`** (magenta-leaning purple). Minimum
+  separation to all seven state colours is now **29.4** (vs the archived grey);
+  against 「执行中」 blue it rises from 16.5 to **31.6**. Text-on-tint contrast stays
+  usable: 3.93:1 on a light surface, 3.33:1 on a dark one (the previous value was
+  3.72 / 3.48).
+- The value is only a default — the colour stays fully configurable, and a colour
+  already saved on this machine is untouched.
+- Guard test: the default selection colour must stay at least **ΔE2000 25** away from
+  every default state colour, computed with a CIEDE2000 implementation embedded in
+  the test. The previous default fails this guard (16.5), so this cannot regress
+  silently.
+
+## [1.4.1] — 2026-12-01
+
+- Fixed the darker block at the end of a selected row. The trailing state word
+  already draws a tinted pill from the state colour, and 1.4.0 also gave it a
+  selection-coloured pill; on a selected row that stacked a second layer on top of
+  the row's own 12% selection tint (~28% in total), so the state word sat on a
+  visibly deeper patch. The selected row now leaves that pill unpainted
+  (`background: none`) and only recolours the text — one uniform tint for the whole
+  row, purple text on top.
+- Guard test: the selected-row state-word rule must recolour the text and must not
+  paint a background.
+
+## [1.4.0] — 2026-12-01
+
+Selection was too easy to lose once rows carry their own state colour: only the
+frame and the fill were violet, while the title kept the state tint, so a
+highlighted Session did not stand out while you were open in another one.
+
+- The selected row now takes the selection colour for its **title and its trailing
+  state word** as well as the frame and fill, so the whole row reads as selected.
+  The left status bar deliberately keeps the state tone — you can still tell which
+  of the seven states the open Session is in.
+- Two new options on the plugin page, in the colour block:
+  - 「选中会话颜色」 — one colour for frame, fill, title and state word (picker / HEX /
+    decimal RGB), default violet `#7c5cff`;
+  - 「选中会话边框粗细」 — `1–6` px, default `3` (was a hard-coded 2px).
+- The row padding now compensates for the border width instead of a fixed 1px
+  fudge, so a thicker frame never shifts or squeezes the text. The status bar keeps
+  a 1px gap inside the frame at any width.
+- Both settings are published to the DOM as `--bw-select` / `--bw-select-width`,
+  applied on save, and removed on teardown like the other variables.
+- Tests: colour normalisation and width clamping (including `1`/`6` bounds and
+  garbage input), the settings key order staying stable (the page's dirty check
+  depends on it), a stylesheet guard requiring the frame/title/state-word rules to
+  use the new variables and forbidding the old `--bw-selection`, config-page
+  rendering of both options, and the DOM test asserting the variables are published
+  and cleaned up.
+
 ## [1.3.31] — 2026-11-26
 
 No behaviour change — this release closes the remaining verification gaps.

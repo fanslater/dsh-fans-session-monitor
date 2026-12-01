@@ -844,6 +844,23 @@ const texts = (node, out = []) => {
   if (typeof node === "object" && node.children !== undefined) texts(node.children, out);
   return out;
 };
+// Attribute values are not part of the text content; the colour inputs are only
+// identifiable by their aria-label.
+const ariaLabels = (node, out = []) => {
+  if (node === null || node === undefined || node === false) return out;
+  if (typeof node === "string" || typeof node === "number") return out;
+  if (Array.isArray(node)) {
+    for (const item of node) ariaLabels(item, out);
+    return out;
+  }
+  const props = node.props ?? {};
+  if (typeof props["aria-label"] === "string") out.push(props["aria-label"]);
+  // Composite inputs (HexColorInput) carry the row label as a prop; they are not
+  // expanded by the fake React, so collect it here.
+  if (typeof node.type === "function" && typeof props.label === "string") out.push(props.label);
+  if (node.children !== undefined) ariaLabels(node.children, out);
+  return out;
+};
 const page = texts(SettingsPage({ view: "page" })).join(" ");
 for (const needle of ["fans会话状态监测总览", "启用侧栏状态高亮", "高亮会话行", "长时间无输出提示", "保存配置", "恢复默认"]) {
   assert.ok(page.includes(needle), `config missing ${needle}`);
@@ -1581,9 +1598,18 @@ for (const docFile of ["README.md", "README.en.md", "docs/state-guide/README.zh.
   const r5 = g2.append(new El("div", "wnFoaW_sessionRow"));
   r5.setAttribute("data-row-key", "session:s5");
 
+  const docStyle = new Map();
   const fakeDocument = {
     body,
-    documentElement: { setAttribute() {}, removeAttribute() {}, style: { setProperty() {}, removeProperty() {} } },
+    documentElement: {
+      setAttribute() {},
+      removeAttribute() {},
+      style: {
+        setProperty: (k, v) => docStyle.set(k, String(v)),
+        removeProperty: (k) => docStyle.delete(k),
+        getPropertyValue: (k) => docStyle.get(k) ?? "",
+      },
+    },
     querySelectorAll: (selector) => body.querySelectorAll(selector),
     querySelector: (selector) => body.querySelector(selector),
     getElementById: () => null,
@@ -1664,12 +1690,23 @@ for (const docFile of ["README.md", "README.en.md", "docs/state-guide/README.zh.
     assert.equal(r4.getAttribute("data-busy-session"), "running");
     assert.equal(r5.getAttribute("data-busy-session"), "seen");
 
+    // The selection variables reach the document so the stylesheet can use them.
+    assert.equal(docStyle.get("--bw-select"), "#a425f8", "the selection colour is published to the DOM");
+    assert.equal(docStyle.get("--bw-select-width"), "3px", "the selection border width is published in px");
+    captured.__test.updateSettings({ selectColor: "#ff0000", selectWidth: 5 });
+    assert.equal(docStyle.get("--bw-select"), "#ff0000", "a saved colour applies immediately");
+    assert.equal(docStyle.get("--bw-select-width"), "5px", "a saved width applies immediately");
+    // Restore the shared settings so later blocks start from the defaults.
+    captured.__test.updateSettings({ selectColor: "#a425f8", selectWidth: 3 });
+
     // Disposing restores the host DOM.
     disposers.forEach((d) => d());
     assert.equal(h1.getAttribute("data-busy-header"), null);
     assert.equal(g1.style.order, "");
     assert.equal(list.getAttribute("data-busy-list"), null);
     assert.equal(r4.getAttribute("data-busy-session"), null);
+    assert.equal(docStyle.has("--bw-select"), false, "teardown removes the selection colour variable");
+    assert.equal(docStyle.has("--bw-select-width"), false, "teardown removes the selection width variable");
   } finally {
     sandbox.document = originalDocument;
     sandbox.MutationObserver = originalObserver;
@@ -1745,6 +1782,241 @@ for (const docFile of ["README.md", "README.en.md", "docs/state-guide/README.zh.
   } finally {
     if (originalFetch === undefined) delete sandbox.fetch;
     else sandbox.fetch = originalFetch;
+  }
+}
+
+// Selection styling is configurable: one colour for the frame, the tint and the
+// row text, plus a border width. Defaults are violet at 3px.
+{
+  const T3 = captured.__test;
+  const d = T3.normalizeSettings({});
+  assert.equal(d.selectColor, "#a425f8", "the selection colour defaults to violet");
+  assert.equal(d.selectWidth, 3, "the selection border defaults to 3px");
+  assert.equal(T3.normalizeSettings({ selectColor: "zzz" }).selectColor, "#a425f8", "an invalid colour falls back");
+  assert.equal(T3.normalizeSettings({ selectColor: "ABC" }).selectColor, "#aabbcc", "3-digit input expands");
+  assert.equal(T3.normalizeSettings({ selectWidth: "0" }).selectWidth, 1, "width clamps to the minimum");
+  assert.equal(T3.normalizeSettings({ selectWidth: "99" }).selectWidth, 6, "width clamps to the maximum");
+  assert.equal(T3.normalizeSettings({ selectWidth: "abc" }).selectWidth, 3, "garbage keeps the default");
+  assert.equal(T3.normalizeSettings({ selectWidth: "5" }).selectWidth, 5);
+  // Values that can realistically come back from storage.
+  assert.equal(T3.normalizeSettings({ selectWidth: "3px" }).selectWidth, 3, "an unparsable width keeps the default");
+  assert.equal(T3.normalizeSettings({ selectWidth: 3.7 }).selectWidth, 4, "fractional widths round");
+  assert.equal(T3.normalizeSettings({ selectWidth: -4 }).selectWidth, 1, "negative widths clamp up");
+  assert.equal(T3.normalizeSettings({ selectWidth: null }).selectWidth, 3, "null keeps the default");
+  assert.equal(T3.normalizeSettings({ selectColor: null }).selectColor, "#a425f8", "null colour keeps the default");
+  assert.equal(T3.normalizeSettings({ selectColor: 123 }).selectColor, "#a425f8", "a number is not a colour");
+  assert.equal(T3.normalizeSettings({ selectColor: "#FFF" }).selectColor, "#ffffff", "3-digit shorthand expands");
+  assert.equal(T3.normalizeSettings({ selectColor: "#a425f8" }).selectColor, "#a425f8");
+  assert.ok(
+    JSON.stringify(Object.keys(T3.normalizeSettings({}))) ===
+      JSON.stringify(Object.keys(T3.normalizeSettings({ selectColor: "#123456", selectWidth: 4 }))),
+    "the two new keys must not disturb the settings key order (dirty detection relies on it)",
+  );
+
+  // The default selection colour must be clearly separable from all seven default
+  // state colours — otherwise a selected row that carries a state highlight cannot
+  // be told apart. Measured with CIEDE2000; #7c5cff failed here against 执行中 blue
+  // (ΔE 16.5), which is why the default is now a magenta-leaning purple.
+  {
+    const toRgb = (hex) => {
+      const n = parseInt(hex.slice(1), 16);
+      return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    };
+    const lin = (c) => {
+      const v = c / 255;
+      return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    };
+    const toLab = (hex) => {
+      const [r, g, b] = toRgb(hex);
+      const R = lin(r), G = lin(g), B = lin(b);
+      const x = (R * 0.4124564 + G * 0.3575761 + B * 0.1804375) / 0.95047;
+      const y = R * 0.2126729 + G * 0.7151522 + B * 0.072175;
+      const z = (R * 0.0193339 + G * 0.119192 + B * 0.9503041) / 1.08883;
+      const f = (t) => (t > 216 / 24389 ? Math.cbrt(t) : ((24389 / 27) * t + 16) / 116);
+      return [116 * f(y) - 16, 500 * (f(x) - f(y)), 200 * (f(y) - f(z))];
+    };
+    const de2000 = (h1, h2) => {
+      const [L1, a1, b1] = toLab(h1), [L2, a2, b2] = toLab(h2);
+      const C1 = Math.hypot(a1, b1), C2 = Math.hypot(a2, b2), Cb = (C1 + C2) / 2;
+      const G = 0.5 * (1 - Math.sqrt(Cb ** 7 / (Cb ** 7 + 25 ** 7)));
+      const ap1 = (1 + G) * a1, ap2 = (1 + G) * a2;
+      const Cp1 = Math.hypot(ap1, b1), Cp2 = Math.hypot(ap2, b2);
+      const hp = (b, ap) => (b === 0 && ap === 0 ? 0 : ((Math.atan2(b, ap) * 180) / Math.PI + 360) % 360);
+      const hp1 = hp(b1, ap1), hp2 = hp(b2, ap2);
+      let dh = 0;
+      if (Cp1 * Cp2 !== 0) {
+        dh = hp2 - hp1;
+        if (dh > 180) dh -= 360;
+        else if (dh < -180) dh += 360;
+      }
+      const dH = 2 * Math.sqrt(Cp1 * Cp2) * Math.sin((dh * Math.PI) / 360);
+      const Lb = (L1 + L2) / 2, Cpb = (Cp1 + Cp2) / 2;
+      let hb = hp1 + hp2;
+      if (Cp1 * Cp2 !== 0) {
+        if (Math.abs(hp1 - hp2) > 180) hb = hb < 360 ? (hb + 360) / 2 : (hb - 360) / 2;
+        else hb /= 2;
+      }
+      const T = 1 - 0.17 * Math.cos(((hb - 30) * Math.PI) / 180) +
+        0.24 * Math.cos((2 * hb * Math.PI) / 180) +
+        0.32 * Math.cos(((3 * hb + 6) * Math.PI) / 180) -
+        0.2 * Math.cos(((4 * hb - 63) * Math.PI) / 180);
+      const Rt = -2 * Math.sqrt(Cpb ** 7 / (Cpb ** 7 + 25 ** 7)) *
+        Math.sin((60 * Math.exp(-(((hb - 275) / 25) ** 2)) * Math.PI) / 180);
+      const Sl = 1 + (0.015 * (Lb - 50) ** 2) / Math.sqrt(20 + (Lb - 50) ** 2);
+      const Sc = 1 + 0.045 * Cpb, Sh = 1 + 0.015 * Cpb * T;
+      return Math.sqrt((-(L2 - L1) / Sl) ** 2 + ((Cp2 - Cp1) / Sc) ** 2 + (dH / Sh) ** 2 + Rt * ((Cp2 - Cp1) / Sc) * (dH / Sh));
+    };
+
+    const selection = T3.normalizeSettings({}).selectColor;
+    let min = { de: Infinity, phase: "" };
+    for (const [phase, hex] of Object.entries(T3.normalizeSettings({}).stateColors)) {
+      const de = de2000(selection, hex);
+      assert.ok(de > 5, `selection colour must not equal the ${phase} colour`);
+      if (de < min.de) min = { de, phase };
+    }
+    assert.ok(
+      min.de >= 25,
+      `selection colour ${selection} is too close to ${min.phase} (ΔE2000 ${min.de.toFixed(1)} < 25)`,
+    );
+  }
+
+  // 「还原默认配色」sits inside the colour block, which now also holds the
+  // selection colour: it must restore both, or the button silently leaves the
+  // selection colour untouched. Border width is not a colour and stays.
+  {
+    const reset = T3.defaultColorPatch();
+    assert.deepEqual(reset.stateColors, T3.normalizeSettings({}).stateColors, "all seven colours are restored");
+    assert.equal(reset.selectColor, T3.normalizeSettings({}).selectColor, "the selection colour is restored too");
+    assert.equal("selectWidth" in reset, false, "the border width is not part of a colour reset");
+    // The restored map must be a copy, not the shared defaults object.
+    assert.notEqual(reset.stateColors, T3.normalizeSettings({}).stateColors);
+  }
+
+  // The padding arithmetic must never go negative: a theme with a smaller row
+  // padding than the border width would otherwise produce an invalid declaration
+  // that the browser drops, shifting the content.
+  // (the stylesheet text is read just below)
+  // The stylesheet must drive the frame from the configurable variables and must
+  // colour the title, not just the border.
+  const css = readFileSync(file, "utf8");
+  // The state bar must keep the host's geometry. The host row is 32px tall and its
+  // bar uses inset-block: 5px (22px tall). Our coloured border shrinks the padding
+  // box that absolutely positioned children resolve against, so deriving the bar
+  // from the inset alone made it shrink with the border width (18px at 3px, 6px at
+  // 6px). An explicitly sized, centred bar keeps 22px and a 5px gap at any width.
+  {
+    const hostRow = 32;
+    const hostInset = 5;
+    const target = hostRow - 2 * hostInset; // 22px, the host's own bar height
+    for (let width = 1; width <= 6; width += 1) {
+      const paddingBox = hostRow - 2 * width;
+      const bar = Math.min(paddingBox + 2 * width - 10, paddingBox); // the shipped calc() + min()
+      assert.ok(bar <= paddingBox, `bar must never overflow the padding box at width ${width}`);
+      if (width <= 5) {
+        assert.equal(bar, target, `bar must stay ${target}px at width ${width}`);
+        const offset = width + (paddingBox - bar) / 2;
+        assert.equal(offset, hostInset, `bar must sit ${hostInset}px from the edge at width ${width}`);
+      } else {
+        // At the widest frame the row simply cannot fit a 22px bar; it is clamped
+        // instead of painting over the coloured frame.
+        assert.equal(bar, paddingBox);
+        assert.ok(width + (paddingBox - bar) / 2 >= hostInset, "the clamped bar stays inside the frame");
+      }
+    }
+    assert.ok(
+      /\[class\*="_sessionRow"\]\[class\*="_selected"\]::before \{[^}]*height: min\(calc\(100% \+ 2 \* var\(--bw-select-width, 3px\) - 10px\), 100%\)/.test(
+        css,
+      ),
+      "the selected row bar must be sized so the border width cancels out",
+    );
+    assert.ok(
+      /\[class\*="_sessionRow"\]\[class\*="_selected"\]::before \{[^}]*inset-block: auto/.test(css),
+      "the inset-derived bar height must be reset",
+    );
+  }
+
+  // The selected row's state word must be fully opaque: the base rule dims it by
+  // --bw-fade (0.82 for 已完结), which would leave it fainter than the title.
+  assert.ok(
+    /\[class\*="_sessionRow"\]\[class\*="_selected"\]\[data-busy-session\]\[data-busy-label\]::after \{[^}]*opacity: 1/.test(
+      css,
+    ),
+    "the selected row's state word must not inherit the state fade",
+  );
+
+  // The stylesheet lives in a JS template literal, so a stray backtick inside it
+  // ends the string and breaks the whole plugin. That happened once while editing
+  // a CSS comment; this guard keeps it from recurring.
+  {
+    const lines = css.split("\n");
+    const open = lines.findIndex((line) => line.includes("const SIDEBAR_CSS = `"));
+    const close = lines.findIndex((line, i) => i > open && line.trim() === "`;");
+    assert.ok(open >= 0 && close > open, "the stylesheet literal must be findable");
+    const offenders = lines
+      .slice(open + 1, close)
+      .map((line, i) => [open + i + 2, line])
+      .filter(([, line]) => line.includes("`"));
+    assert.equal(
+      offenders.length,
+      0,
+      `a backtick inside the CSS literal breaks the bundle: line(s) ${offenders.map(([n]) => n).join(", ")}`,
+    );
+  }
+
+  // The selected row must keep the host's content position at every width: the
+  // host uses padding 0 8px plus a 3px transparent inline border (12px / 11px
+  // total), so our border width has to be compensated on both sides.
+  assert.ok(
+    css.includes("var(--dsh-sidebar-row-padding, 12px) + var(--dsh-workspace-indent, 0px)") &&
+      css.includes("var(--dsh-sidebar-paint-inset, 3px) + 8px - var(--bw-select-width, 3px)"),
+    "both inline paddings must compensate for the configurable border width",
+  );
+
+  assert.ok(
+    /padding-inline-start:\s*max\(\s*0px,/.test(css) && /padding-inline-end:\s*max\(\s*0px,/.test(css),
+    "the selected row padding must be floored at 0px",
+  );
+  assert.ok(css.includes("border: var(--bw-select-width, 3px) solid var(--bw-select)"), "the frame uses both variables");
+  assert.ok(css.includes("--bw-select: #a425f8;"), "the default selection colour stays in :root");
+  assert.ok(!css.includes("--bw-selection"), "the old hard-coded selection variable is gone");
+  assert.ok(
+    /\[class\*="_sessionRow"\]\[class\*="_selected"\] \[class\*="_title"\] \{[^}]*color: var\(--bw-select\)/.test(css),
+    "the selected row title must take the selection colour",
+  );
+  // Both title rules have the same specificity, so the selection one must come
+  // later in the stylesheet or the state colour would win on a highlighted row.
+  const statusTitleAt = css.indexOf('[class*="_sessionRow"][data-busy-session] [class*="_title"]');
+  const selectedTitleAt = css.indexOf('[class*="_sessionRow"][class*="_selected"] [class*="_title"]');
+  assert.ok(statusTitleAt > 0, "the state title rule must exist");
+  assert.ok(
+    selectedTitleAt > statusTitleAt,
+    "the selection title rule must be declared after the state title rule",
+  );
+  assert.ok(
+    /\[class\*="_sessionRow"\]\[class\*="_selected"\]\[data-busy-session\]\[data-busy-label\]::after \{[^}]*--bw-select/.test(css),
+    "the trailing state word must take the selection colour too",
+  );
+  // The selected row already carries the 12% selection tint; giving the state word
+  // its own selection-coloured pill stacked a second layer and produced a visibly
+  // darker block at the end of the row.
+  assert.ok(
+    /\[class\*="_sessionRow"\]\[class\*="_selected"\]\[data-busy-session\]\[data-busy-label\]::after \{[^}]*background: none/.test(
+      css,
+    ),
+    "the selected row's state word must not stack another tinted pill",
+  );
+
+  // Both options must be exposed on the plugin page.
+  const page = texts(T3.SettingsPage({ view: "page" })).join(" ");
+  for (const needle of [
+    "选中会话边框粗细",
+    "1–6 px，默认 3px",
+  ]) {
+    assert.ok(page.includes(needle), `config page missing ${needle}`);
+  }
+  const labels = ariaLabels(T3.SettingsPage({ view: "page" }));
+  for (const label of ["选中会话 颜色选择器", "选中会话 RGB[0]", "选中会话 RGB[2]", "选中会话"]) {
+    assert.ok(labels.includes(label), `config page missing control ${label}`);
   }
 }
 

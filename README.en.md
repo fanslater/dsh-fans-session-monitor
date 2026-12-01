@@ -17,7 +17,7 @@ The sidebar and overview share one status resolver, final-state cache (sticky), 
 - seven states: review, waiting, running, interrupted, completed unread, completed seen, archived (concluded);
 - 3px state bar, tinted background, inset ring, title mix, trailing state word;
 - while a workspace is collapsed and still holds an active-state session, its header shows a tint, bar and a counting badge `<state> × N` (for example `completed unread × 2`; a lone session still reads `review × 1`, so it cannot be mistaken for the workspace's own state); expanding restores the original look;
-- current selection: 2px violet edge border with 12% violet fill, state colours preserved;
+- current selection: a 3px violet frame with a 12% violet fill, and the **row title and trailing state word use the same colour**; both the colour and the border width are configurable (violet / 3px by default);
 - green settle pulse when a run stops.
 
 ### Overview
@@ -84,7 +84,9 @@ Registered only at `plugins.bundle.config`, never in DSH Settings. The only acti
 | Settle pulse | on | one green pulse on running → non-running |
 | Restore shutdown scene | on | restores review/waiting/running/unread |
 | Scene lifetime | `72` h | `1–720` |
-| State colours | seven defaults | picker / HEX / decimal RGB; 「还原默认配色」 resets colours only |
+| State colours | seven defaults | picker / HEX / decimal RGB; 「还原默认配色」 resets this block's seven colours plus the selection colour (the border width is kept) |
+| Selection colour | `#a425f8` | picker / HEX / RGB; applies to the frame, the tint, the row title and the trailing state word |
+| Selection border width | `3` px | `1–6`; the row padding compensates so text never shifts |
 
 ## Shared consistency
 
