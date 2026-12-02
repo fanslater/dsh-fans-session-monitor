@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.4.6] — 2026-12-02
+
+Fixed the phantom 「已完成 · 已查看」 rows: every idle Session was being reported as
+grey/teal "seen" and that fake evidence was persisted, so the overview kept an
+ever-growing list of Sessions that were not in any of the seven states — including
+Sessions whose files had already been purged, which then failed with
+`session "…" not found` when clicked.
+
+- `resolveStatus` no longer fabricates a state at the end of its funnel. When a
+  Session is not running, has no pending interaction, is not unread, is not
+  interrupted and has no read evidence, it now resolves to **no state** — it simply
+  does not belong to the seven states and is therefore not listed. The bogus
+  `rememberSticky(id, "seen")` write on that path is gone with it.
+- `SEEN_EPOCH` 2 → 3 so the already-accumulated fabricated `seen` records are dropped
+  once on the next load. Genuine `unread` / `interrupted` / `settled` records are
+  untouched, and real read evidence (currently open, or a scene `seenAt` at/after the
+  completion) still resolves to 「已完成 · 已查看」.
+- Docs: the state guide now states that being idle is not read evidence.
+
 ## [1.4.5] — 2026-12-01
 
 Two more findings from executing the selection stylesheet against the host's real

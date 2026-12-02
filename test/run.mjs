@@ -372,12 +372,26 @@ const idle = { ...staleRunning, running: false, updatedAt: Date.now() };
 setOverride("session-running", "interrupted", idle.updatedAt);
 assert.equal(resolveStatus(idle, settings).bucket, "interrupted");
 clearOverride("session-running");
-assert.equal(resolveStatus(idle, settings).bucket, "seen");
+// 清掉人工修正后，该会话没有任何状态证据（没在跑、没未读、没已读记录），
+// 因此属于「无状态」，不能凭空算成「已完成 · 已查看」。
+assert.equal(resolveStatus(idle, settings).bucket, null);
 
-// Old idle sessions keep the seen highlight under the unified funnel: the
-// only way out of highlighting is marking 已完结 and letting it time out or
-// clearing it manually.
+// An idle Session with no read evidence at all is not part of the seven states:
+// it must not be reported as 「已完成 · 已查看」, and no sticky may be fabricated
+// for it (that used to accumulate forever and kept deleted sessions listed).
 const oldIdle = { ...idle, id: "session-old", updatedAt: Date.now() - 3 * 24 * 3600 * 1000 };
+forgetSticky("session-old");
+for (let i = 0; i < 5; i += 1) {
+  assert.equal(resolveStatus({ ...oldIdle, id: `session-idle-${i}` }, settings).bucket, null);
+}
+const stickyForTest = captured.__test.stickyFor;
+assert.equal(stickyForTest("session-idle-0"), undefined, "an idle repaint must not fabricate a seen record");
+assert.equal(stickyForTest("session-old"), undefined, "an old idle session must not fabricate a seen record");
+// A deleted Session behaves exactly like that: DSH may still list it, but it has
+// no state evidence, so it never reaches the overview (and can no longer be
+// clicked into a session/not-found error).
+const deleted = { ...oldIdle, id: "session-be63005e-657c-4b20-bf10-06388c74c430" };
+assert.equal(resolveStatus(deleted, settings).bucket, null, "a deleted session must not be listed");
 
 // Unread must persist across repaints; only selecting it or a recorded
 // scene seenAt may promote it to seen.
@@ -385,7 +399,7 @@ rememberSticky("session-memory-unread", "unread", Date.now());
 const memoryUnread = { ...idle, id: "session-memory-unread", running: false, unread: false, selected: false };
 assert.equal(resolveStatus(memoryUnread, settings).bucket, "unread");
 assert.equal(resolveStatus({ ...memoryUnread, selected: true }, settings).bucket, "seen");
-assert.equal(resolveStatus(oldIdle, settings).bucket, "seen");
+assert.equal(resolveStatus(oldIdle, settings).bucket, null);
 const oldUnread = { ...oldIdle, unread: true };
 assert.equal(resolveStatus(oldUnread, settings).bucket, "unread");
 
@@ -907,6 +921,9 @@ const panelCtx = {
   },
 };
 updateSettings({ showSeen: true });
+// 这个夹具会话必须带真实已读证据才属于七态之一：现在空闲且无证据的会话会被判为
+// 无状态（不再凭空算成「已完成 · 已查看」），所以这里显式写入一条 seen 记录。
+rememberSticky("session-idle", "seen", Date.now());
 const panelPage = texts(captured.__test.PanelPage({ ctx: panelCtx })).join(" ");
 for (const needle of ["会话总览", "已完成 · 已查看"]) {
   assert.ok(panelPage.includes(needle), `panel missing ${needle}`);
@@ -1241,8 +1258,9 @@ for (const docFile of ["README.md", "README.en.md", "docs/state-guide/README.zh.
 
   // Sticky normalisation: only the four final phases are kept.
   assert.deepEqual(T2.emptySticky().sessions, {});
+  // 用当前 epoch，避免“旧 epoch 丢弃 seen”的迁移逻辑干扰本用例（该逻辑另有专门断言）。
   const stickyRaw = T2.normalizeSticky({
-    seenEpoch: 2,
+    seenEpoch: 3,
     sessions: {
       a: { phase: "seen", at: 1, updatedAt: 5 },
       b: { phase: "unread", at: 1, updatedAt: 5 },
@@ -1252,9 +1270,19 @@ for (const docFile of ["README.md", "README.en.md", "docs/state-guide/README.zh.
     },
   });
   assert.deepEqual(Object.keys(stickyRaw.sessions).sort(), ["a", "b"], "unknown phases and ids are dropped");
-  // A legacy epoch drops seen records once.
+  // A legacy epoch drops seen records once (this is what removes the bogus
+  // 「已完成 · 已查看」 entries that older builds fabricated for every idle session).
   const stickyLegacy = T2.normalizeSticky({ sessions: { a: { phase: "seen", at: 1, updatedAt: 5 } } });
   assert.deepEqual(Object.keys(stickyLegacy.sessions), [], "pre-epoch seen records are discarded");
+  const stickyEpoch2 = T2.normalizeSticky({
+    seenEpoch: 2,
+    sessions: { a: { phase: "seen", at: 1, updatedAt: 5 }, b: { phase: "unread", at: 1, updatedAt: 5 } },
+  });
+  assert.deepEqual(
+    Object.keys(stickyEpoch2.sessions).sort(),
+    ["b"],
+    "epoch 2 seen records are dropped while real unread records survive",
+  );
 
   // Time helpers.
   assert.equal(T2.toMillis(1234), 1234);
@@ -1687,8 +1715,10 @@ for (const docFile of ["README.md", "README.en.md", "docs/state-guide/README.zh.
 
     // Row markers are painted for the rendered rows only. An idle finished Session
     // resolves to the seen bucket (「空闲」), which is the documented behaviour.
+    // An idle Session with no read evidence belongs to none of the seven states,
+    // so it must stay unmarked instead of being reported as 已完成 · 已查看.
     assert.equal(r4.getAttribute("data-busy-session"), "running");
-    assert.equal(r5.getAttribute("data-busy-session"), "seen");
+    assert.equal(r5.getAttribute("data-busy-session"), null, "an idle session without evidence is not a state");
 
     // The selection variables reach the document so the stylesheet can use them.
     assert.equal(docStyle.get("--bw-select"), "#a425f8", "the selection colour is published to the DOM");
