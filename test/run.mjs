@@ -961,6 +961,58 @@ for (const docFile of ["README.md", "README.en.md", "docs/state-guide/README.zh.
 // callbacks becomes an uncaughtException, so these paths must be proven, not
 // eyeballed.
 {
+  // 「彻底删除」后的会话在 DSH 的 store 里可能还在；Host 以磁盘为准给出名单。
+  {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const pathMod = await import("node:path");
+    const { pathToFileURL } = await import("node:url");
+    const host = await import(pathToFileURL(`${pkgDir}/lib/index.js`).href);
+    // 用系统临时目录：仓库目录内删除受限，测试产物不应留在源码树里。
+    const withSessions = fs.mkdtempSync(pathMod.join(os.tmpdir(), "dsh-monitor-a-"));
+    const withoutSessions = fs.mkdtempSync(pathMod.join(os.tmpdir(), "dsh-monitor-b-"));
+    fs.mkdirSync(pathMod.join(withSessions, "sessions", "--bucket--", "session-live-1"), { recursive: true });
+    const previous = process.env.DSH_HOME;
+    try {
+      process.env.DSH_HOME = withSessions;
+      host.__resetDirCache();
+      assert.deepEqual(
+        host.__test.missingSessions(["session-live-1", "session-gone-1", "gone-2"]).sort(),
+        ["gone-2", "session-gone-1"],
+        "only sessions without a directory are reported missing",
+      );
+      // 裸 UUID 写法与带前缀写法都要能命中同一目录。
+      host.__resetDirCache();
+      assert.deepEqual(host.__test.missingSessions(["live-1"]), [], "the bare uuid spelling resolves");
+      // 刚创建的会话必须立刻被识别：清单一旦缓存，新会话会被误判成“已删除”，
+      // 从总览里短暂消失。这里模拟“上一次扫描之后才创建的会话”。
+      fs.mkdirSync(pathMod.join(withSessions, "sessions", "--bucket--", "session-new-1"), { recursive: true });
+      assert.deepEqual(
+        host.__test.missingSessions(["session-new-1"]),
+        [],
+        "a session created after the previous scan must not be reported missing",
+      );
+      // sessions 根不存在（或不可读）时必须 fail open：宁可多显示，也不能误藏正常会话。
+      process.env.DSH_HOME = withoutSessions;
+      host.__resetDirCache();
+      assert.deepEqual(host.__test.missingSessions(["session-gone-1"]), [], "a missing root keeps everything");
+      // 空目录 + 客户端仍列着会话 = DSH_HOME 可能指错，必须整体放弃判定，
+      // 否则会把全部会话判成已删除并清掉它们的标记。
+      fs.mkdirSync(pathMod.join(withoutSessions, "sessions"), { recursive: true });
+      assert.deepEqual(
+        host.__test.missingSessions(["session-gone-1", "session-gone-2"]),
+        [],
+        "an empty sessions root must not condemn every session",
+      );
+    } finally {
+      if (previous === undefined) delete process.env.DSH_HOME;
+      else process.env.DSH_HOME = previous;
+      host.__resetDirCache();
+      fs.rmSync(withSessions, { recursive: true, force: true });
+      fs.rmSync(withoutSessions, { recursive: true, force: true });
+    }
+  }
+
   const { EventEmitter } = await import("node:events");
   const { pathToFileURL } = await import("node:url");
   const host = await import(pathToFileURL(`${pkgDir}/lib/index.js`).href);
@@ -1085,6 +1137,8 @@ for (const docFile of ["README.md", "README.en.md", "docs/state-guide/README.zh.
   assert.equal(okBody.ok, true);
   assert.ok(typeof okBody.bootAt === "number" && okBody.bootAt > 0, "bootAt must be a timestamp");
   assert.deepEqual(Object.keys(okBody.sessions), ["s1", "s2"], "ids are de-duplicated and sanitised");
+  // 「已删除会话」名单必须随运行证据一起返回，客户端据此剔除幽灵会话。
+  assert.ok(Array.isArray(okBody.missing), "the response carries the missing-session list");
 
   // sendJson must never throw once the response is already finished.
   const ended = fakeRes();
@@ -2048,6 +2102,83 @@ for (const docFile of ["README.md", "README.en.md", "docs/state-guide/README.zh.
   for (const label of ["选中会话 颜色选择器", "选中会话 RGB[0]", "选中会话 RGB[2]", "选中会话"]) {
     assert.ok(labels.includes(label), `config page missing control ${label}`);
   }
+}
+
+// ── 已删除会话：客户端过滤、记录清理与名单持久化 ──────────────────────────
+// DSH 的 store 在会话被彻底删除后可能仍持有它。Host 以磁盘为准给出名单，客户端
+// 必须据此从模型里剔除该会话（总览/侧栏/折叠头徽标同源），并清掉残留状态。
+{
+  const api = captured.__test;
+  const MISSING_KEY = "dsh-plugin-session-monitor:missing:v1";
+  const gone = "session-gone-1";
+  const alive = "session-live-y";
+
+  api.setMissingSessions([]);
+  assert.equal(api.isMissingSession(gone), false, "nothing is missing by default");
+
+  // 删除前先给它留下各种残留状态，验证被判定删除后会被清理。
+  api.rememberSticky(gone, "unread", Date.now());
+  api.setOverride(gone, "archived", Date.now());
+  assert.notEqual(api.stickyFor(gone), undefined);
+
+  api.setMissingSessions([gone]);
+  assert.equal(api.isMissingSession(gone), true);
+  assert.equal(api.stickyFor(gone), undefined, "a deleted session's sticky record is cleared");
+  assert.equal(api.overrideFor(gone), undefined, "a deleted session's manual mark is cleared");
+
+  // 模型必须剔除它，否则总览与折叠头徽标都会把它算进去。
+  const ctx = {
+    get: (name) => {
+      if (name === "sessions") {
+        return {
+          list: {
+            getSnapshot: () => ({
+              phase: "ready",
+              byId: {
+                [gone]: { title: "已删除", updatedAt: Date.now(), blank: false, origin: "main", running: false, agentAvailable: false },
+                [alive]: { title: "仍在", updatedAt: Date.now() - 1000, blank: false, origin: "main", running: false, agentAvailable: false },
+              },
+            }),
+            subscribe: () => () => {},
+          },
+        };
+      }
+      if (name === "workspaces") {
+        return {
+          list: {
+            getSnapshot: () => ({ items: [{ workspaceId: "w1", title: "W", sessionIds: [gone, alive] }], archivedSessionIds: [] }),
+            subscribe: () => () => {},
+          },
+        };
+      }
+      if (name === "uiSession") {
+        return { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } };
+      }
+      return undefined;
+    },
+  };
+  const model = api.collectLive(ctx);
+  assert.equal(model.error, null);
+  assert.deepEqual(model.items.map((item) => item.id), [alive], "a deleted session must not reach the model");
+
+  // 名单落盘，刷新后立刻生效；超过一小时的旧名单不再可信。
+  const stored = JSON.parse(store.get(MISSING_KEY));
+  assert.ok(stored.ids.includes(gone), "the missing list is persisted");
+  api.setMissingSessions([]);
+  assert.equal(api.isMissingSession(gone), false);
+  store.set(MISSING_KEY, JSON.stringify({ version: 1, at: Date.now(), ids: [gone] }));
+  api.loadMissing();
+  assert.equal(api.isMissingSession(gone), true, "a fresh persisted list is restored on load");
+  store.set(MISSING_KEY, JSON.stringify({ version: 1, at: Date.now() - 2 * 60 * 60 * 1000, ids: [gone] }));
+  api.loadMissing();
+  assert.equal(api.isMissingSession(gone), false, "a stale list is ignored");
+  // 脏数据不得让插件崩掉。
+  for (const bad of [null, {}, { ids: "x" }, { ids: [1, null, ""] }]) {
+    store.set(MISSING_KEY, JSON.stringify(bad));
+    assert.doesNotThrow(() => api.loadMissing());
+    assert.equal(api.isMissingSession(gone), false);
+  }
+  api.setMissingSessions([]);
 }
 
 console.log("session monitor checks passed");

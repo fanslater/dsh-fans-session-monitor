@@ -1,5 +1,45 @@
 # Changelog
 
+## [1.4.8] — 2026-12-11
+
+Follow-up hardening of the 1.4.7 disk check, found by auditing the change itself:
+
+- **The directory-scan cache is gone.** A 5 s cache let a Session created *after* the
+  previous scan be reported as deleted, so a brand-new Session could vanish from the
+  overview until the next refresh. Measured cost of scanning all 85 Sessions is ~2 ms,
+  so correctness wins: every request rescans.
+- **An empty `sessions` root no longer condemns anything.** If `$DSH_HOME` points at a
+  wrong directory that exists but holds no Sessions, the previous logic would mark
+  every Session as deleted and wipe its records. That case now returns an empty list
+  (fail open); a genuinely empty root with an empty client list is unaffected.
+- Tests: 397 assertions, adding the "created after the previous scan" case and the
+  empty-root guard, plus a 21-check audit covering the requirement, Host robustness,
+  client robustness, cross-plugin isolation and scan cost.
+
+## [1.4.7] — 2026-12-11
+
+Deleted Sessions could still be counted and listed. DSH's client store may keep a
+Session after its files are gone, and the plugin took that store at face value, so a
+purged Session still showed up in 会话总览 and still contributed to a collapsed
+workspace header badge (e.g. 「已完成 · 未查看 ×1」 on a group whose visible rows had
+no state at all).
+
+- The Host half now reports `missing`: the ids whose session directory no longer
+  exists under `$DSH_HOME/sessions/<bucket>/`. It is a plain directory scan with a
+  5 s cache, and it **fails open** — any read error returns an empty list, so a
+  healthy Session can never be hidden by a permissions problem.
+- The client skips those ids in `collectLive()`, which is the single source for the
+  overview, the sidebar row marks and the collapsed-header aggregation, so the
+  phantom row and the phantom badge disappear together.
+- When an id first turns up missing, its leftover `sticky` / manual-mark / scene
+  records are cleared, so an old 「已完成 · 未查看」 cannot come back later.
+- The missing list is persisted with a one-hour freshness window: it applies
+  immediately after a reload, and a stale list (plugin disabled for a while, or a
+  Session restored) is ignored rather than trusted.
+- Tests: 395 assertions. New coverage for the directory scan (prefix and bare-uuid
+  spellings, fail-open root), for the response field, and for the client filter,
+  record cleanup, persistence, freshness window and malformed payloads.
+
 ## [1.4.6] — 2026-12-02
 
 Fixed the phantom 「已完成 · 已查看」 rows: every idle Session was being reported as
