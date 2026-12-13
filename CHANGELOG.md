@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.4.12] — 2026-12-13
+
+文档对等性修复（无功能改动）：
+
+- 中文 README 末尾有「状态与视觉效果详解」小节，指向状态指南与四张示意图；英文
+  README 缺少对应小节，导致中英文档 10 / 9 节不对称。现补上 `States and visuals`，
+  并如实说明状态指南正文为中文、四张示意图与色表语言中立。
+- 中英 README 现均为 10 个一级小节、30 行表格，配置项与色值逐行对齐。
+
 ## [1.4.11] — 2026-12-13
 
 The colour swap in 1.4.9 could not take effect on a machine that already had settings

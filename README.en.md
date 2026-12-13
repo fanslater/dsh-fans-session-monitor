@@ -167,3 +167,10 @@ node --check lib/client.js
 node --check lib/index.js
 node test/run.mjs
 ```
+
+## States and visuals
+
+The four example images and the per-state rules live in
+[docs/state-guide/README.zh.md](docs/state-guide/README.zh.md). That guide is written in
+Chinese; the four images are language-neutral and their colours match the table in
+[Seven states](#seven-states) above.
