@@ -18,7 +18,7 @@ The sidebar and overview share one status resolver, final-state cache (sticky), 
 - 3px state bar, tinted background, inset ring, title mix, trailing state word;
 - while a workspace is collapsed and still holds an active-state session, its header shows a tint, bar and a counting badge `<state> × N` (for example `completed unread × 2`; a lone session still reads `review × 1`, so it cannot be mistaken for the workspace's own state); expanding restores the original look;
 - current selection: a 3px violet frame with a 12% violet fill, and the **row title and trailing state word use the same colour**; both the colour and the border width are configurable (violet / 3px by default);
-- green settle pulse when a run stops.
+- one settle pulse when a run stops (coloured after 「已完成 · 未查看」).
 
 ### Overview
 
@@ -37,8 +37,8 @@ The sidebar and overview share one status resolver, final-state cache (sticky), 
 | **Waiting** | `#eab308` | `pendingInteraction.kind = question`, or a scene entry waiting for your answer |
 | **Running** | `#3b82f6` | Host Agent is running; or `sessionStatus.running=true` with a live Agent; or the selected row's DOM `data-state="ongoing"` |
 | **Interrupted** | `#ef4444` | Host `turn/end` is `interrupted`, `aborted` (including a user stop), `blocked`, `error`, or `max-tokens`; an open turn across a Host restart; a non-selected scene `running` without Host completed evidence; or a manual mark |
-| **Completed · unread** | `#22c55e` | DSH `completionUnread`; Host `completed / forked` without seen evidence; scene unread; sticky unread persists until selected/read |
-| **Completed · seen** | `#00c8c8` | the Session was selected, or a scene/sticky `seenAt` record exists |
+| **Completed · unread** | `#00c8c8` | DSH `completionUnread`; Host `completed / forked` without seen evidence; scene unread; sticky unread persists until selected/read |
+| **Completed · seen** | `#22c55e` | the Session was selected, or a scene/sticky `seenAt` record exists |
 | **Archived (concluded)** | `#94a3b8` | **manual only**: right-click → 「标记状态为 → 已完结」; expires `stickyHours` after the MARK moment, or via 「清除状态标记」; new activity, running, pending, or unread also clears it |
 
 Elapsed time is never used to infer interruption. Long-running work only adds `running · N minutes without output`.
@@ -81,7 +81,7 @@ Registered only at `plugins.bundle.config`, never in DSH Settings. The only acti
 | Keep final state colours | on | interrupted/unread/seen survive refresh |
 | Archived retention | `24` h | `1–720`, measured from the moment 「已完结」 was marked |
 | Quiet-run hint | `30` min | `0–1440`; hint only, never changes running, 0 disables |
-| Settle pulse | on | one green pulse on running → non-running |
+| Settle pulse | on | one pulse on running → non-running, coloured after 「已完成 · 未查看」 |
 | Restore shutdown scene | on | restores review/waiting/running/unread |
 | Scene lifetime | `72` h | `1–720` |
 | State colours | seven defaults | picker / HEX / decimal RGB; 「还原默认配色」 resets this block's seven colours plus the selection colour (the border width is kept) |
@@ -153,8 +153,8 @@ over again when that snapshot actually **changes**:
 - Host runtime covers live Sessions only; a non-selected inactive Session can still use
   the scene `running` fallback;
 - a Host `completed` Session without `seenAt` evidence is shown as unread to avoid
-  calling a just-finished Session seen; an older already-read Session could turn green
-  again after a new completion is judged unread;
+  calling a just-finished Session seen; an older already-read Session could turn cyan
+  (unread) again after a new completion is judged unread;
 - review/waiting distinction depends on `pendingInteraction.kind`; a selected warning row
   without a kind falls back to review;
 - manual correction covers all seven states from the sidebar row context menu, plus

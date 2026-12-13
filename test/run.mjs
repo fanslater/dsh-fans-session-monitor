@@ -351,7 +351,9 @@ assert.equal(colored.stateColors.review, "#f97316", "invalid hex must fall back 
 assert.equal(colored.stateColors.seen, "#0a91b2");
 assert.equal(colored.stateColors.waiting, "#eab308");
 assert.equal(colored.stateColors.running, "#4488ff", "3-digit hex expands");
-assert.equal(normalizeSettings({}).stateColors.seen, "#00c8c8");
+// 默认配色：未查看 = 青、已查看 = 绿（两个「已完成」状态的颜色按需求互换过）。
+assert.equal(normalizeSettings({}).stateColors.unread, "#00c8c8", "未查看 must default to the cyan tone");
+assert.equal(normalizeSettings({}).stateColors.seen, "#22c55e", "已查看 must default to the green tone");
 
 // Long-running tasks are authoritative; elapsed time must not turn them red.
 const staleRunning = {
@@ -2062,6 +2064,14 @@ for (const docFile of ["README.md", "README.en.md", "docs/state-guide/README.zh.
   );
   assert.ok(css.includes("border: var(--bw-select-width, 3px) solid var(--bw-select)"), "the frame uses both variables");
   assert.ok(css.includes("--bw-select: #a425f8;"), "the default selection colour stays in :root");
+  // 两个「已完成」状态的默认色互换了：CSS 兜底值必须与 SETTINGS_DEFAULTS 一致，
+  // 否则在设置尚未注入的第一帧会闪回旧配色。
+  assert.ok(css.includes("--bw-unread: #00c8c8;"), "the :root fallback for 未查看 is the cyan tone");
+  assert.ok(css.includes("--bw-seen: #22c55e;"), "the :root fallback for 已查看 is the green tone");
+  assert.ok(
+    css.includes("--bw-settle: var(--bw-unread);"),
+    "the run-settled pulse must follow the unread tone so it matches the state it lands in",
+  );
   assert.ok(!css.includes("--bw-selection"), "the old hard-coded selection variable is gone");
   assert.ok(
     /\[class\*="_sessionRow"\]\[class\*="_selected"\] \[class\*="_title"\] \{[^}]*color: var\(--bw-select\)/.test(css),
@@ -2179,6 +2189,65 @@ for (const docFile of ["README.md", "README.en.md", "docs/state-guide/README.zh.
     assert.equal(api.isMissingSession(gone), false);
   }
   api.setMissingSessions([]);
+}
+
+// ── 构建标记：用于确认“运行中的客户端到底是哪一版、用的哪两个颜色” ────────────
+{
+  const api = captured.__test;
+  const BUILD_KEY = "dsh-plugin-session-monitor:build:v1";
+  api.updateSettings({ stateColors: { ...api.normalizeSettings({}).stateColors } });
+  api.stampBuild();
+  const raw = store.get(BUILD_KEY);
+  assert.ok(typeof raw === "string", "stamping must write to storage");
+  const stamp = JSON.parse(raw);
+  assert.equal(stamp.v, api.CLIENT_BUILD, "the stamp records the running client build");
+  assert.equal(stamp.unread, "#00c8c8", "the stamp records the effective unread colour");
+  assert.equal(stamp.seen, "#22c55e", "the stamp records the effective seen colour");
+  assert.ok(typeof stamp.at === "number" && stamp.at > 0);
+  // 构建标记必须与 package.json 的版本一致，否则排查时会被误导。
+  const pkgVersion = JSON.parse(readFileSync(`${pkgDir}/package.json`, "utf8")).version;
+  assert.equal(api.CLIENT_BUILD, pkgVersion, "CLIENT_BUILD must match package.json");
+}
+
+// ── 配色一次性迁移：旧版本把旧默认配色随设置落盘，改默认值后必须能纠正 ──────
+{
+  const api = captured.__test;
+  const SETTINGS_KEY = "dsh-plugin-session-monitor:settings:v1";
+
+  // 1) 历史落盘的「旧默认对」→ 迁移时对调一次
+  const oldSaved = {
+    ...api.normalizeSettings({}),
+    colorsEpoch: undefined,
+    stateColors: { ...api.normalizeSettings({}).stateColors, unread: "#22c55e", seen: "#00c8c8" },
+  };
+  delete oldSaved.colorsEpoch;
+  const migrated = api.normalizeSettings(oldSaved);
+  assert.equal(migrated.stateColors.unread, "#00c8c8", "saved old default must be swapped on migration");
+  assert.equal(migrated.stateColors.seen, "#22c55e");
+  assert.equal(migrated.colorsEpoch, 2);
+
+  // 2) 幂等：迁移过的设置再次归一化不得换回去
+  const again = api.normalizeSettings(migrated);
+  assert.equal(again.stateColors.unread, "#00c8c8", "migration must not swap back");
+  assert.equal(again.stateColors.seen, "#22c55e");
+
+  // 3) 用户自定义过的颜色一律不动
+  const custom = api.normalizeSettings({
+    stateColors: { ...api.normalizeSettings({}).stateColors, unread: "#ff0000", seen: "#0000ff" },
+  });
+  assert.equal(custom.stateColors.unread, "#ff0000", "a custom colour must be preserved");
+  assert.equal(custom.stateColors.seen, "#0000ff");
+
+  // 4) 落盘后重新加载：旧设置被纠正并写回
+  store.set(
+    SETTINGS_KEY,
+    JSON.stringify({ ...api.normalizeSettings({}), colorsEpoch: undefined, stateColors: { ...api.normalizeSettings({}).stateColors, unread: "#22c55e", seen: "#00c8c8" } }),
+  );
+  api.updateSettings(api.normalizeSettings(JSON.parse(store.get(SETTINGS_KEY))));
+  const reloaded = JSON.parse(store.get(SETTINGS_KEY));
+  assert.equal(reloaded.stateColors.unread, "#00c8c8", "the corrected palette is persisted");
+  assert.equal(reloaded.colorsEpoch, 2);
+  api.updateSettings(api.normalizeSettings({}));
 }
 
 console.log("session monitor checks passed");

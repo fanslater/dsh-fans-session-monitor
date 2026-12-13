@@ -1,5 +1,56 @@
 # Changelog
 
+## [1.4.11] — 2026-12-13
+
+The colour swap in 1.4.9 could not take effect on a machine that already had settings
+persisted: `readSettings()` prefers the stored object, and older builds wrote the then
+default palette into it, so changing `SETTINGS_DEFAULTS` alone never reached the UI.
+
+- One-time colour migration: `normalizeSettings()` now carries `colorsEpoch`. When a
+  stored object predates epoch 2 **and** its `unread`/`seen` pair is exactly the old
+  default pair (`#22c55e` / `#00c8c8`), the two values are swapped once and the epoch
+  is stamped. Any other (customised) palette is left untouched, and the migration is
+  idempotent — a migrated object is never swapped back.
+- `readSettings()` writes the migrated object back, so this happens once rather than
+  on every start.
+- Purely a display/settings change: a byte-level comparison against the previous
+  release shows `resolveStatus`, `collectLive`, `aggregateWorkspaces`, `entryFor`,
+  `flushScene`, `shouldSettlePulse`, `isRunningForPulse`, `isWorkspaceCollapsed` and
+  `countOwnSessionRows` are unchanged — the seven-state rules are not touched.
+
+## [1.4.10] — 2026-12-13
+
+诊断用构建标记（无界面也能确认运行时真身）：
+
+- 客户端在 `apply()` 时把 `{ v, unread, seen, at }` 写入
+  `dsh-plugin-session-monitor:build:v1`。它的用途是回答一个此前只能靠猜的问题：
+  **界面上跑的到底是哪一版客户端、生效的是哪两个「已完成」颜色**。不需要打开配置页，
+  直接从 localStorage 就能读到。
+- `CLIENT_BUILD` 与 `package.json` 的版本由测试强制一致，避免标记与实际版本漂移。
+
+## [1.4.9] — 2026-12-13
+
+Swapped the two 「已完成」 colours everywhere: **未查看 is now cyan `#00c8c8`** and
+**已查看 is now green `#22c55e`** (previously the other way round).
+
+- Defaults: `SETTINGS_DEFAULTS.stateColors.unread` / `.seen` swapped, and the
+  `:root` fallbacks (`--bw-unread` / `--bw-seen`) swapped with them so the first
+  frame before settings are injected cannot flash the old palette.
+- Overview and sidebar follow automatically: both paint from the same settings and
+  the same `--bw-<state>` variables, and the panel's `BUCKETS` colour fallback was
+  swapped as well.
+- The run-settled pulse now derives from the unread tone
+  (`--bw-settle: var(--bw-unread)`) instead of a hard-coded green, so the flash
+  matches the state the Session lands in — and keeps matching if you recolour it.
+- Docs: both READMEs and the state guide swap the hex values and the colour words
+  (未查看 青 / 已查看 绿), and the four illustrative PNGs were regenerated with the
+  new palette. The stale 「选中边框 2px 紫色」 caption in the anatomy image is now
+  「选中边框 3px（默认紫 #a425f8）」.
+- Tests: assertions cover the swapped defaults, the `:root` fallbacks, and that the
+  settle pulse follows the unread tone.
+- A colour you saved on this machine is untouched; only the defaults changed, so
+  restore one of them with 「还原默认配色」 if you want the new pair.
+
 ## [1.4.8] — 2026-12-11
 
 Follow-up hardening of the 1.4.7 disk check, found by auditing the change itself:
