@@ -18,7 +18,7 @@ The sidebar and overview share one status resolver, final-state cache (sticky), 
 - 3px state bar, tinted background, inset ring, title mix, trailing state word;
 - while a workspace is collapsed and still holds an active-state session, its header shows a tint, bar and a counting badge `<state> × N` (for example `completed unread × 2`; a lone session still reads `review × 1`, so it cannot be mistaken for the workspace's own state); expanding restores the original look;
 - current selection: a 3px violet frame with a 12% violet fill, and the **row title and trailing state word use the same colour**; both the colour and the border width are configurable (violet / 3px by default);
-- one settle pulse when a run stops (coloured after 「已完成 · 未查看」).
+- one subtle ring pulse when a run stops (coloured after the target state; the pulse itself does not touch the row background or title colour).
 
 ### Overview
 
@@ -81,7 +81,7 @@ Registered only at `plugins.bundle.config`, never in DSH Settings. The only acti
 | Keep final state colours | on | interrupted/unread/seen survive refresh |
 | Archived retention | `24` h | `1–720`, measured from the moment 「已完结」 was marked |
 | Quiet-run hint | `30` min | `0–1440`; hint only, never changes running, 0 disables |
-| Settle pulse | on | one pulse on running → non-running, coloured after 「已完成 · 未查看」 |
+| Settle pulse | on | when an automatic run leaves running for one of the seven states (not interrupted, not a manual mark; requires Highlight Session rows), pulses the ring once in the target state colour; the pulse itself does not touch the background or text |
 | Restore shutdown scene | on | restores review/waiting/running/unread |
 | Scene lifetime | `72` h | `1–720` |
 | State colours | seven defaults | picker / HEX / decimal RGB; 「还原默认配色」 resets this block's seven colours plus the selection colour (the border width is kept) |

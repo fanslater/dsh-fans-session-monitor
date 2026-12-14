@@ -788,7 +788,7 @@ for (const phase of ["review", "waiting", "running", "interrupted", "unread", "s
   clearOverride(id);
 }
 
-// The green “run stopped” pulse must fire only when a REAL run stops. A manual
+// The target-coloured “run stopped” pulse must fire only when a REAL run stops. A manual
 // 「执行中」 mark is an annotation, not a run: marking it and then clearing the
 // correction used to fire the pulse because the resolved phase was “running”.
 assert.equal(isRunningForPulse("running", "live"), true, "a real run counts");
@@ -797,13 +797,18 @@ assert.equal(isRunningForPulse("running", "manual"), false, "a manual 执行中 
 assert.equal(isRunningForPulse("running", undefined), true, "auto results without a source still count");
 assert.equal(isRunningForPulse("seen", "live"), false);
 assert.equal(isRunningForPulse(null, null), false);
-// Pulse decision: only running -> not running, never for interruptions, and only
-// when the option is on.
+// Pulse decision: only an automatic running phase leaving for one of the seven
+// explicit states, never for interruptions, manual marks or a blank/plain row, and
+// only when the option is on.
 const pulseOn = { notifyOnCompletion: true };
 const pulseOff = { notifyOnCompletion: false };
 assert.equal(shouldSettlePulse(true, false, "seen", pulseOn), true, "run stopped -> pulse");
 assert.equal(shouldSettlePulse(true, false, "interrupted", pulseOn), false, "interruptions do not pulse");
+assert.equal(shouldSettlePulse(true, false, null, pulseOn), false, "no target state -> no pulse");
+assert.equal(shouldSettlePulse(true, false, "running", pulseOn), false, "a manual running mark -> no pulse");
 assert.equal(shouldSettlePulse(true, true, "running", pulseOn), false, "still running -> no pulse");
+assert.equal(shouldSettlePulse(true, false, "seen", pulseOn, "manual"), false, "manual target mark -> no pulse");
+assert.equal(shouldSettlePulse(true, false, "unread", pulseOn, "turn"), true, "automatic target state -> pulse");
 assert.equal(shouldSettlePulse(false, false, "seen", pulseOn), false, "never ran -> no pulse");
 assert.equal(shouldSettlePulse(true, false, "seen", pulseOff), false, "option off -> no pulse");
 assert.equal(shouldSettlePulse(true, false, "seen", {}), false, "missing option -> no pulse");
@@ -2068,9 +2073,24 @@ for (const docFile of ["README.md", "README.en.md", "docs/state-guide/README.zh.
   // 否则在设置尚未注入的第一帧会闪回旧配色。
   assert.ok(css.includes("--bw-unread: #00c8c8;"), "the :root fallback for 未查看 is the cyan tone");
   assert.ok(css.includes("--bw-seen: #22c55e;"), "the :root fallback for 已查看 is the green tone");
+  assert.ok(!css.includes("--bw-settle"), "the old fixed pulse colour must be gone");
+  const settleAt = css.indexOf("@keyframes bw-settle");
+  const settleBlock = settleAt >= 0 ? css.slice(settleAt, css.indexOf("}", css.indexOf("100%", settleAt)) + 1) : "";
   assert.ok(
-    css.includes("--bw-settle: var(--bw-unread);"),
-    "the run-settled pulse must follow the unread tone so it matches the state it lands in",
+    settleAt >= 0 && settleBlock.includes("var(--bw-tone)"),
+    "the run-settled pulse must follow the target state tone",
+  );
+  assert.ok(
+    !settleBlock.includes("background: transparent") && !settleBlock.includes("color: inherit"),
+    "the pulse must not fade the row background or title to transparent/inherit",
+  );
+  assert.ok(
+    !css.includes("bw-settle-title"),
+    "the pulse must not animate the title colour",
+  );
+  assert.ok(
+    /\[class\*="_sessionRow"\]\[data-busy-session\] \[class\*="_title"\] \{[^}]*transition:\s*color 180ms/.test(css),
+    "the state title colour must transition along with the row",
   );
   assert.ok(!css.includes("--bw-selection"), "the old hard-coded selection variable is gone");
   assert.ok(

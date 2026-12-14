@@ -61,8 +61,10 @@ check("A3 面板 BUCKETS 兜底色一致", () => {
   must(s && s[1] === SEEN, `seen 兜底色 ${s && s[1]}`);
 });
 
-check("A4 运行结束脉冲跟随未查看色", () => {
-  must(client.includes("--bw-settle: var(--bw-unread);"), "脉冲没有跟随 --bw-unread");
+check("A4 运行结束脉冲只闪目标状态描边", () => {
+  must(!client.includes("--bw-settle"), "仍在使用固定脉冲色");
+  must(/@keyframes bw-settle \{[\s\S]{0,500}?var\(--bw-tone\)/.test(client), "脉冲没有跟随目标状态色");
+  must(!client.includes("bw-settle-title"), "脉冲仍在改标题颜色");
 });
 
 check("A5 旧配色只出现在迁移常量里", () => {
