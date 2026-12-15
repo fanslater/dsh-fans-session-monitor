@@ -174,3 +174,22 @@ The four example images and the per-state rules live in
 [docs/state-guide/README.zh.md](docs/state-guide/README.zh.md). That guide is written in
 Chinese; the four images are language-neutral and their colours match the table in
 [Seven states](#seven-states) above.
+
+## Host version compatibility
+
+Works with both DSH `0.2.x` and `0.3.x` by **feature detection**, never by comparing
+version numbers, so both behave identically:
+
+- **Session status table** — `0.2.x` hangs it off `uiSession.sessionStatus`; `0.3.x`
+  splits it into a standalone service of the same dotted name. Both locations are
+  probed and the first usable one (having `getSnapshot` or `subscribe`) wins. The
+  `0.3.x` context is an access proxy that throws when reading a property that was not
+  injected, and that read is guarded in place.
+- **Session event sequence** — `0.2.x` exposes a `session.log` array; `0.3.x` uses an
+  event-stream interface whose `snapshotEvents()` returns the same
+  `{type, seq, time, data}` entries, so one parser serves both.
+- **Host-side session lookup** — when `sessions.get(id)` yields no Session the Host
+  falls back to `agents.get(id).session`. This only runs after the first path fails,
+  so `0.2.x` behaviour is unchanged.
+- Every probe is wrapped for failures: a missing or throwing interface degrades to
+  "no such evidence" and the plugin keeps working instead of crashing.

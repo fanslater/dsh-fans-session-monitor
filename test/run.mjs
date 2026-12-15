@@ -2270,4 +2270,196 @@ for (const docFile of ["README.md", "README.en.md", "docs/state-guide/README.zh.
   api.updateSettings(api.normalizeSettings({}));
 }
 
+// ── 双版本兼容（0.2.x ↔ 0.3.x）：状态表位置与 Session 事件接口都用特性探测 ──
+// 0.3.x 把 uiSession.sessionStatus 拆成独立服务，并把 Session 的 log 数组换成
+// snapshotEvents()。这里两个形态都要能用了，且互不干扰。
+{
+  const api = captured.__test;
+  const withStatus = (extra) => ({ get: (name) => extra[name] });
+
+  // 1) 0.2.x 形态：状态表挂在 uiSession 上
+  const inlineStatus = { getSnapshot: () => new Map([["a", { running: true }]]), subscribe: () => () => {} };
+  const ctxOld = withStatus({ uiSession: { sessionStatus: inlineStatus } });
+  assert.equal(api.sessionStatusOf(ctxOld, { sessionStatus: inlineStatus }), inlineStatus, "0.2.x inline status wins");
+  // uiSession 拿不到时退回独立服务（0.3.x 形态），这是探测的第二条腿
+  assert.equal(
+    api.sessionStatusOf(withStatus({ "uiSession.sessionStatus": inlineStatus }), undefined),
+    inlineStatus,
+    "the standalone service is used when uiSession is unavailable",
+  );
+
+  // 2) 0.3.x 形态：uiSession 上没有 sessionStatus，独立服务提供
+  const standaloneStatus = { getSnapshot: () => new Map(), subscribe: () => () => {} };
+  const ctxNew = withStatus({ uiSession: {}, "uiSession.sessionStatus": standaloneStatus });
+  assert.equal(api.sessionStatusOf(ctxNew, {}), standaloneStatus, "0.3.x standalone service is found");
+
+  // 3) 0.3.x 的访问代理在未 inject 时读属性会抛错：必须被兜住并继续走独立服务
+  const throwingUiSession = {
+    get sessionStatus() {
+      throw new Error("cannot get property 'sessionStatus' without inject");
+    },
+  };
+  assert.doesNotThrow(() => api.sessionStatusOf(ctxNew, throwingUiSession));
+  assert.equal(api.sessionStatusOf(ctxNew, throwingUiSession), standaloneStatus, "a throwing accessor must not break the probe");
+
+  // 4) 两版都取不到时返回 null，调用方按空状态处理
+  assert.equal(api.sessionStatusOf(withStatus({}), {}), null, "no status source yields null");
+  assert.equal(api.sessionStatusOf(withStatus({}), undefined), null);
+
+  // 5) 脏值（非对象/无方法）一律不认
+  assert.equal(api.sessionStatusOf(withStatus({ "uiSession.sessionStatus": {} }), {}), null, "a plain object is not a store");
+  assert.equal(api.sessionStatusOf(withStatus({ "uiSession.sessionStatus": 42 }), {}), null);
+
+  // 6) ctx.get 抛错时也不崩
+  const explodingCtx = {
+    get() {
+      throw new Error("boom");
+    },
+  };
+  assert.doesNotThrow(() => api.sessionStatusOf(explodingCtx, {}));
+  assert.equal(api.sessionStatusOf(explodingCtx, {}), null);
+}
+
+// ── Host 侧：Session 事件序列跨版本读取 ──────────────────────────────
+{
+  const { pathToFileURL: toUrl } = await import("node:url");
+  const host = await import(toUrl(`${pkgDir}/lib/index.js`).href);
+  const { sessionEvents, turnStateOf } = host.__test;
+
+  const events = [
+    { type: "turn/start", seq: 1, time: 1000 },
+    { type: "turn/end", seq: 2, time: 2000, data: { reason: { kind: "completed" } } },
+  ];
+
+  // 0.2.x：log 数组
+  assert.deepEqual(sessionEvents({ log: events }), events, "0.2.x log array is read");
+  // 0.3.x：snapshotEvents()
+  assert.deepEqual(sessionEvents({ snapshotEvents: () => events }), events, "0.3.x snapshotEvents is read");
+  // 两者都在时以事件流为准（0.3.x 的真实形态）
+  assert.deepEqual(sessionEvents({ snapshotEvents: () => events, log: [] }), events, "snapshotEvents wins when both exist");
+
+  // 异常与缺字段都必须退化为空序列，不能抛
+  assert.deepEqual(sessionEvents(undefined), []);
+  assert.deepEqual(sessionEvents(null), []);
+  assert.deepEqual(sessionEvents({}), []);
+  assert.doesNotThrow(() => sessionEvents({ snapshotEvents: () => { throw new Error("x"); } }));
+  assert.deepEqual(sessionEvents({ snapshotEvents: () => { throw new Error("x"); } }), [], "a throwing event stream degrades");
+  assert.deepEqual(sessionEvents({ snapshotEvents: () => "not-array", log: events }), events, "a non-array result falls back to log");
+  assert.doesNotThrow(() => sessionEvents({ get log() { throw new Error("x"); } }));
+
+  // 解析结果必须与版本无关：同样的 turn/end 在两版下得出同一个状态
+  const oldShape = turnStateOf({ log: events });
+  const newShape = turnStateOf({ snapshotEvents: () => events });
+  assert.deepEqual(newShape, oldShape, "both session shapes resolve to the same turn state");
+  assert.equal(newShape.lastTurn, "completed");
+  assert.equal(newShape.lastTurnEndAt, 2000);
+  assert.equal(newShape.lastEventAt, 2000);
+
+  // Host 侧 runState：sessions 服务取不到 session 时，从 agent.session 反查。
+  const { runState } = host.__test;
+  const sessionWithLog = { log: events };
+  const viaSessions = runState({ get: (n) => (n === "sessions" ? { get: () => sessionWithLog } : undefined) }, ["s1"]);
+  const viaAgent = runState(
+    {
+      get: (n) =>
+        n === "sessions"
+          ? { get: () => undefined }
+          : n === "agents"
+            ? { get: () => ({ status: "running", session: sessionWithLog }) }
+            : undefined,
+    },
+    ["s1"],
+  );
+  assert.equal(viaSessions["s1"].lastTurn, "completed", "0.2.x path still works");
+  assert.equal(viaAgent["s1"].lastTurn, "completed", "the agent.session fallback resolves the same turn state");
+  assert.equal(viaAgent["s1"].running, true);
+  // 两处都取不到时跳过该会话，而不是写入半截数据
+  const neither = runState({ get: () => undefined }, ["s1"]);
+  assert.deepEqual(Object.keys(neither), [], "an unknown session is skipped");
+}
+
+// ── 端到端：用 0.3.x 的宿主形态跑一遍 collectLive ─────────────────────
+// 0.3.x 的 uiSession 上没有 sessionStatus（读它会抛），状态表是独立服务。
+// 这里断言两条链路都能取到 running / pending / unread，而不只是"探测函数返回非空"。
+{
+  const api = captured.__test;
+  const now = Date.now();
+  const sessionsSnapshot = {
+    phase: "ready",
+    ids: ["s-run"],
+    byId: {
+      "s-run": { id: "s-run", title: "执行中的会话", updatedAt: now, blank: false, origin: "main", running: true, cwd: "C:/w" },
+    },
+  };
+  const workspacesSnapshot = {
+    items: [{ workspaceId: "w1", title: "工作区", sessionIds: ["s-run"] }],
+    archivedSessionIds: [],
+  };
+
+  // 0.3.x：uiSession 上读 sessionStatus 会抛错，状态在独立服务里
+  const ctxNew = {
+    get: (name) => {
+      if (name === "sessions") return { list: { getSnapshot: () => sessionsSnapshot, subscribe: () => () => {} } };
+      if (name === "workspaces") return { list: { getSnapshot: () => workspacesSnapshot, subscribe: () => () => {} } };
+      if (name === "uiSession") {
+        return {
+          get sessionStatus() {
+            throw new Error("cannot get property 'sessionStatus' without inject");
+          },
+        };
+      }
+      if (name === "uiSession.sessionStatus") {
+        return {
+          getSnapshot: () =>
+            new Map([["s-run", { running: true, pendingInteraction: { kind: "approval" }, completionUnread: true }]]),
+          subscribe: () => () => {},
+        };
+      }
+      return undefined;
+    },
+  };
+  const modelNew = api.collectLive(ctxNew);
+  assert.equal(modelNew.error, null, "0.3.x shape must not error");
+  assert.equal(modelNew.items.length, 1);
+  const liveNew = modelNew.items[0];
+  assert.equal(liveNew.running, true, "running comes from the standalone status service");
+  assert.equal(liveNew.pending, "approval", "pendingInteraction comes from the standalone status service");
+  assert.equal(liveNew.unread, true, "completionUnread comes from the standalone status service");
+
+  // 0.2.x：状态表仍挂在 uiSession 上，结果必须一致
+  const statusStore = {
+    getSnapshot: () => new Map([["s-run", { running: true, pendingInteraction: { kind: "approval" }, completionUnread: true }]]),
+    subscribe: () => () => {},
+  };
+  const ctxOld = {
+    get: (name) => {
+      if (name === "sessions") return { list: { getSnapshot: () => sessionsSnapshot, subscribe: () => () => {} } };
+      if (name === "workspaces") return { list: { getSnapshot: () => workspacesSnapshot, subscribe: () => () => {} } };
+      if (name === "uiSession") return { sessionStatus: statusStore };
+      return undefined;
+    },
+  };
+  const modelOld = api.collectLive(ctxOld);
+  assert.deepEqual(
+    { running: modelOld.items[0].running, pending: modelOld.items[0].pending, unread: modelOld.items[0].unread },
+    { running: liveNew.running, pending: liveNew.pending, unread: liveNew.unread },
+    "both host shapes must produce identical live rows",
+  );
+
+  // 状态表完全缺失时：仍要返回会话，只是没有运行时状态，不能抛
+  const ctxNone = {
+    get: (name) => {
+      if (name === "sessions") return { list: { getSnapshot: () => sessionsSnapshot, subscribe: () => () => {} } };
+      if (name === "workspaces") return { list: { getSnapshot: () => workspacesSnapshot, subscribe: () => () => {} } };
+      if (name === "uiSession") return {};
+      return undefined;
+    },
+  };
+  const modelNone = api.collectLive(ctxNone);
+  assert.equal(modelNone.items.length, 1, "a missing status table must not drop the Session");
+  assert.equal(modelNone.items[0].running, false, "without status evidence the row is not running");
+  assert.equal(modelNone.items[0].pending, null);
+  assert.equal(modelNone.items[0].unread, false);
+}
+
 console.log("session monitor checks passed");

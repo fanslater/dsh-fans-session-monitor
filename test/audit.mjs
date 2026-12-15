@@ -314,6 +314,40 @@ check("F4 04 图：两个状态行底色", () => {
   must(near(img.pixel(300, 404), [232, 249, 238]), "已查看行底色不对");
 });
 
+// ── G. 宿主版本兼容（0.2.x ↔ 0.3.x 特性探测）────────────────────────
+check("G1 状态表两处都探测，且读取被兜住", () => {
+  must(/function sessionStatusOf\(/.test(client), "缺少 sessionStatusOf 探测函数");
+  const body = /function sessionStatusOf\([\s\S]*?\n\t\t\}/.exec(client);
+  must(body !== null, "sessionStatusOf 函数体不可解析");
+  must(body[0].includes("uiSession.sessionStatus"), "必须探测独立服务名");
+  must(body[0].includes("sessionStatus"), "必须探测 uiSession 上的内联属性");
+  must(/try \{/.test(body[0]), "0.3.x 访问代理会抛错，读取必须兜住");
+});
+
+check("G2 状态表探测要求可用方法，不接受任意对象", () => {
+  must(/typeof candidate\.getSnapshot === "function" \|\| typeof candidate\.subscribe === "function"/.test(client), "缺少可用性判断");
+});
+
+check("G3 Host 事件序列两版都能读", () => {
+  const host = readFileSync(join(dir, "lib/index.js"), "utf8");
+  must(/function sessionEvents\(/.test(host), "缺少 sessionEvents");
+  must(host.includes("snapshotEvents"), "0.3.x 的 snapshotEvents 未被使用");
+  must(/Array\.isArray\(session\.log\)/.test(host), "0.2.x 的 log 数组回退缺失");
+  must(/function turnStateOf/.test(host) && /sessionEvents\(session\)/.test(host), "turnStateOf 必须走 sessionEvents");
+});
+
+check("G4 Host 侧保留 agents.get(id).session 回退", () => {
+  const host = readFileSync(join(dir, "lib/index.js"), "utf8");
+  must(/agents\?\.get\?\.\(id\)\?\.session/.test(host), "缺少 agent.session 回退");
+});
+
+check("G5 测试覆盖了两个版本形态", () => {
+  const run = readFileSync(join(dir, "test/run.mjs"), "utf8");
+  for (const needle of ["sessionStatusOf", "sessionEvents", "snapshotEvents", "uiSession.sessionStatus"]) {
+    must(run.includes(needle), `测试缺少 ${needle} 的覆盖`);
+  }
+});
+
 // ── 汇总 ─────────────────────────────────────────────────────────
 const failed = results.filter(([pass]) => !pass);
 for (const [pass, name, message] of results) {

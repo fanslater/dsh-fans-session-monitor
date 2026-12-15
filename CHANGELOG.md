@@ -1,5 +1,41 @@
 # Changelog
 
+## [1.4.14] — 2026-12-15
+
+Dual-version compatibility patch for DSH `0.3.x`, written with feature detection so
+`0.2.x` behaviour is unchanged.
+
+Measured against the published `0.3.0-rc.2` packages (compared with the `0.2.2-rc.5`
+build installed here), three host contracts moved:
+
+- `uiSession.sessionStatus` is no longer a property of `uiSession`; `0.3.x` provides it
+  as a standalone service under that same dotted name, from
+  `@deepseek-ai/dsh-client-ui-session-status`. The plugin now probes both locations via
+  `sessionStatusOf()` and takes the first usable store; the `0.3.x` context is an
+  access proxy that **throws** when reading a property that was not injected, so that
+  read is guarded in place. The probe requires `getSnapshot` or `subscribe`, and a
+  missing source degrades to an empty status map instead of failing.
+- The Host `Session` exposes `snapshotEvents()` rather than a `log` array. New
+  `sessionEvents()` prefers the event stream and falls back to `log`; both shapes carry
+  `{type, seq, time, data}`, so the turn-state parser is shared and yields identical
+  results for identical events.
+- The Host-side `sessions` service may not yield a Session in `0.3.x`; `runState()` now
+  falls back to `agents.get(id).session`, only after the first path fails.
+
+Nothing else needed changing: the sidebar DOM hooks (`_sessionRow`, `_projectRow`,
+`_groupSection`, `_title`, `_selected`, `data-row-key`, `aria-expanded`,
+`aria-selected`), the `sessions.list` snapshot (`{ids, byId, phase, projectionsBySession}`
+with `blank`/`origin`/`updatedAt`/`running`), `workspaces.list` plus
+`archivedSessionIds`, `contextMenus.register({id,target,order,observe,resolve})` with
+`children`/`disabled`/`icon`, the `sidebar.panellist` / `main` / `plugins.bundle.config`
+slots and `webServer.register({kind:"exact"})` are all byte-identical between the two
+releases.
+
+Tests grew from 416 to 453 assertions: both status-table locations, a throwing
+accessor, `ctx.get` throwing, non-store values, both event shapes, a throwing event
+stream, a non-array stream result, the `agent.session` fallback and the
+"unknown session is skipped" case.
+
 ## [1.4.13] — 2026-12-14
 
 运行停止脉冲改为只闪描边，并跟随目标状态色：

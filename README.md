@@ -158,3 +158,16 @@ node test/run.mjs
 ## 状态与视觉效果详解
 
 四张示例图和逐条状态规则见 [docs/state-guide/README.zh.md](docs/state-guide/README.zh.md)。
+
+## 宿主版本兼容
+
+同时兼容 DSH `0.2.x` 与 `0.3.x`，靠**特性探测**而不是比对版本号，两版行为一致：
+
+- **会话状态表**：`0.2.x` 挂在 `uiSession.sessionStatus` 上；`0.3.x` 拆成同名独立服务。
+  插件两个位置都探测，先拿到可用（有 `getSnapshot` 或 `subscribe`）的那个；`0.3.x` 的
+  访问代理在未 inject 时读该属性会抛错，读取处已就地兜住。
+- **Session 事件序列**：`0.2.x` 是 `session.log` 数组；`0.3.x` 是事件流接口，用
+  `snapshotEvents()` 取快照。两版事件结构都是 `{type, seq, time, data}`，解析逻辑共用。
+- **Host 侧会话反查**：`sessions.get(id)` 取不到 Session 时，回退到 `agents.get(id).session`，
+  只在第一条路失败时生效，`0.2.x` 行为不变。
+- 以上探测都带异常兜底：任一接口缺失或抛错时退化为「无该证据」，插件照常工作，不会崩溃。
